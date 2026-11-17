@@ -10,7 +10,7 @@ to reproduce the paper's geometry and 7,863-node discretization.
 
 Design rows are (x, y, time), giving scalar observations. ``trajectory_design``
 expands the paper's four displacement actions into its 57 sensor/time pairs.
-Sparse linear solves run on the CPU; their adjoint supports PyTorch gradients
+Sparse CPU solves or cached dense PyTorch propagators support gradients
 (including higher derivatives) through both the field and sensor coordinates.
 """
 
@@ -28,6 +28,7 @@ from skfem.helpers import dot, grad
 from skfem.models.poisson import laplace, mass
 from torch import Tensor
 
+from flow_bed.simulators._inverse_pde_dense import DensePDEOperators
 from flow_bed.simulators._navier_stokes import solve_velocity
 
 
@@ -118,6 +119,10 @@ class InversePDE:
     7,863 vertices and 15,264 triangles; ``mesh_resolution`` does not apply.
     This matches the paper's geometry and dimension; the paper does not
     identify its mesh file or guarantee the same node ordering.
+
+    ``solver_backend="dense"`` persists all full-field transition powers and
+    the prior inverse under ``operator_cache``. Calls apply these fixed matrices
+    and perform triangle lookup on the input device, including CUDA.
     """
 
     eps_dim, y_dim = 3, 1
@@ -140,6 +145,8 @@ class InversePDE:
         stabilization: bool = True,
         *,
         mesh: str = "structured",
+        solver_backend: str = "sparse",
+        operator_cache: str = "outputs/inverse_pde/operators",
     ):
         if mesh not in ("structured", "paper"):
             raise ValueError("mesh must be 'structured' or 'paper'")
@@ -221,6 +228,20 @@ class InversePDE:
         )
         self._inverse_edges = np.linalg.inv(edges)
         self._areas = np.abs(np.linalg.det(edges)) / 2
+        if solver_backend not in ("sparse", "dense"):
+            raise ValueError("solver_backend must be 'sparse' or 'dense'")
+        self.solver_backend = solver_backend
+        self._dense = DensePDEOperators(self, operator_cache) if solver_backend == "dense" else None
+
+    def prepare_operators(self, device="cpu"):
+        """Build/reuse the persistent full transition cache for the dense backend."""
+        if self._dense is not None:
+            self._dense.prepare(device)
+
+    def release_operators(self):
+        """Release device copies without deleting the reusable on-disk operators."""
+        if self._dense is not None:
+            self._dense._resident.clear()
 
     def _tensor(self, name: str, array, like: Tensor) -> Tensor:
         key = (name, like.device, like.dtype)
@@ -250,11 +271,12 @@ class InversePDE:
         local_cholesky = np.linalg.cholesky((np.ones((3, 3)) + np.eye(3)) / 12)
         loads = noise @ self._tensor("local_cholesky", local_cholesky, noise).T
         loads = loads * self._tensor("sqrt_areas", np.sqrt(self._areas), noise)[None, :, None]
-        indices = torch.as_tensor(self.mesh.t.T.copy(), device=device, dtype=torch.long)
+        indices = self._tensor("prior_nodes", self.mesh.t.T.copy(), noise).long()
         rhs = noise.new_zeros(n, self.dim).scatter_add(
             1, indices.reshape(1, -1).expand(n, -1), loads.reshape(n, -1)
         )
-        return self.prior_mean + _SparseSolve.apply(rhs, self._prior_factor)
+        centered = self._dense.prior(rhs) if self._dense is not None else _SparseSolve.apply(rhs, self._prior_factor)
+        return self.prior_mean + centered
 
     def sample_design(self, n: int, n_obs: int = 1, device=None) -> Tensor:
         """Uniform fluid-domain points at random times from the 19-time schedule."""
@@ -278,6 +300,8 @@ class InversePDE:
         self._check_theta(theta)
         if theta.shape[0] == 0:
             return theta.new_empty(0, len(self.times), self.dim)
+        if self._dense is not None:
+            return self._dense.states(theta.square(), range(len(self.times)))
         key = ("time_mass", theta.device, theta.dtype)
         if key not in self._tensor_cache:
             coo = self._time_mass.tocoo()
@@ -309,6 +333,29 @@ class InversePDE:
             raise ValueError("observation times must lie in [0, 4]")
         if eps.numel() == 0:
             return theta.new_empty(*eps.shape[:2], 1)
+        if self._dense is not None:
+            cells_t = self._dense.locate(eps[..., :2])
+        else:
+            cells_t = self._locate_cells(eps, tolerance)
+        origins = self._tensor("origins", self._origins, theta)[cells_t]
+        inverse = self._tensor("inverse_edges", self._inverse_edges, theta)[cells_t]
+        relative = eps[..., :2].reshape(-1, 2) - origins
+        local = (inverse @ relative[..., None]).squeeze(-1)
+        weights = torch.cat((1 - local.sum(-1, keepdim=True), local), dim=-1)
+        nodes = self._tensor("mesh_nodes", self.mesh.t.T.copy(), theta).long()[cells_t]
+        scaled_time = eps[..., 2].reshape(-1) / self.dt
+        lower = scaled_time.floor().long().clamp(max=len(self.times) - 2)
+        fraction = scaled_time - lower
+        if self._dense is not None:
+            return self._dense.observe(theta, eps, nodes, weights, lower, fraction)
+        states = self.solve(theta)
+        batch = torch.arange(len(theta), device=theta.device).repeat_interleave(eps.shape[1])
+        left = (states[batch[:, None], lower[:, None], nodes] * weights).sum(-1)
+        right = (states[batch[:, None], (lower + 1)[:, None], nodes] * weights).sum(-1)
+        return torch.lerp(left, right, fraction).reshape(*eps.shape[:2], 1)
+
+    def _locate_cells(self, eps, tolerance):
+        """Reference scikit-fem point lookup for the sparse backend."""
         points = eps[..., :2].detach().cpu().double().reshape(-1, 2).numpy().copy()
         # A legal float32 action can put a sensor at .600000024 rather than
         # exactly .6. Snap only the detached point-location coordinates to
@@ -327,23 +374,7 @@ class InversePDE:
             )
         except ValueError as exc:
             raise ValueError("sensor coordinates must lie outside the buildings") from exc
-        cells_t = torch.as_tensor(cells, device=theta.device, dtype=torch.long)
-        origins = self._tensor("origins", self._origins, theta)[cells_t]
-        inverse = self._tensor("inverse_edges", self._inverse_edges, theta)[cells_t]
-        relative = eps[..., :2].reshape(-1, 2) - origins
-        local = (inverse @ relative[..., None]).squeeze(-1)
-        weights = torch.cat((1 - local.sum(-1, keepdim=True), local), dim=-1)
-        nodes = torch.as_tensor(
-            self.mesh.t[:, cells].T.copy(), device=theta.device, dtype=torch.long
-        )
-        scaled_time = eps[..., 2].reshape(-1) / self.dt
-        lower = scaled_time.floor().long().clamp(max=len(self.times) - 2)
-        fraction = scaled_time - lower
-        states = self.solve(theta)
-        batch = torch.arange(len(theta), device=theta.device).repeat_interleave(eps.shape[1])
-        left = (states[batch[:, None], lower[:, None], nodes] * weights).sum(-1)
-        right = (states[batch[:, None], (lower + 1)[:, None], nodes] * weights).sum(-1)
-        return torch.lerp(left, right, fraction).reshape(*eps.shape[:2], 1)
+        return torch.as_tensor(cells, device=eps.device, dtype=torch.long)
 
     def simulate(self, theta: Tensor, eps: Tensor, noise_reference=None) -> Tensor:
         """Reparameterized observations; see class docstring for noise calibration."""

@@ -1,0 +1,54 @@
+# Posterior flow on a learned 64-dimensional representation of the nodal field m.
+# Baseline settings, not a reproduction of the paper's LANO model or tuned training recipe.
+# python runs/scripts/training/train_lf_flow.py --config runs/configs/pde/flow_attn.yaml
+simulator: inverse_pde
+out: checkpoints/pde_latent64.pt
+mesh: paper                  # 7,863-dimensional parameter; set structured for cheaper experiments
+mesh_resolution: 20          # used only by the structured mesh
+dt: 0.1
+diffusivity: 0.001
+reynolds: 100.0
+flow_direction: 1
+prior_mean: 3.0
+gamma: 0.1
+delta: 0.8
+noise_fraction: 0.01
+stabilization: true
+solver_backend: dense
+operator_cache: outputs/inverse_pde/operators
+sim_device: cuda
+
+latent_dim: 64
+autoencoder:
+  hidden_dims: [512, 256]
+  epochs: 60
+  steps_per_epoch: 100
+  lr: 5.0e-4
+  validation_samples: 256
+  normalization_samples: 4096
+
+# Autoencoder training, then latent prior, then frozen prior + conditional guidance.
+prior_epochs: 50
+epochs: 200
+steps_per_epoch: 100
+batch: 256
+lr: 1.0e-3
+hidden_dims: [256, 256, 256]
+guidance_hidden_dims: [512, 512, 512]
+param: h
+activation: silu
+
+# Q counts scalar (sensor, time) readings, not the four sensor-placement stages.
+# Each batch gets prefixes of one complete random 57-reading trajectory per field.
+Q: 57
+q_min: 1
+normalize_y: true
+normalization_samples: 256   # estimate mean/std in batches, covering all observation times
+encoder: attention
+enc_hidden_dims: [128, 128]
+embed_dim: 64
+attn_layers: 2
+attn_heads: 4
+attn_ff_dim: 256
+ckpt_every: 10
+seed: 42

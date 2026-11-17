@@ -1,22 +1,71 @@
-"""Location finding: simulator, flow and policy from the config dicts stored in the checkpoints."""
+"""Simulator and posterior-flow builders, plus location-finding policy construction."""
 
 from __future__ import annotations
 
-from flow_bed.models import LikelihoodGuidanceModel, PriorFlowModel
+from flow_bed.models import (
+    DecodedPosteriorSampler,
+    FieldAutoencoder,
+    LikelihoodGuidanceModel,
+    PosteriorSampler,
+    PriorFlowModel,
+)
 from flow_bed.models.flow_matching import LEGACY_ACTIVATION
 from flow_bed.models.history_encoder import HistoryEncoder, SelfAttentionHistoryEncoder
 from flow_bed.models.policy import Policy
+from flow_bed.simulators.inverse_pde import InversePDE
 from flow_bed.simulators.location_finding import LocationFinding
 
+Simulator = LocationFinding | InversePDE
 OUTCOME_KEYS = ("sigma", "m")
-ENCODER_KEYS = ("encoder", "enc_hidden_dims", "embed_dim", "attn_layers", "attn_heads", "y_loc", "y_scale")
+PDE_KEYS = (
+    "mesh",
+    "mesh_resolution",
+    "dt",
+    "diffusivity",
+    "reynolds",
+    "flow_direction",
+    "prior_mean",
+    "gamma",
+    "delta",
+    "noise_fraction",
+    "stabilization",
+    "solver_backend",
+    "operator_cache",
+)
+ENCODER_KEYS = (
+    "encoder",
+    "enc_hidden_dims",
+    "embed_dim",
+    "attn_layers",
+    "attn_heads",
+    "y_loc",
+    "y_scale",
+)
 
 
-def build_sim(cfg: dict) -> LocationFinding:
-    """Simulator with the outcome model (sigma, m) of a config dict; keys that are missing or None keep the defaults
-    (checkpoints from before these settings used the defaults)."""
-    return LocationFinding(**{k: cfg[k] for k in OUTCOME_KEYS if cfg.get(k) is not None})
+def build_sim(cfg: dict) -> Simulator:
+    """Build the configured simulator; old checkpoints default to location finding."""
+    name = cfg.get("simulator", "location_finding")
+    if name == "location_finding":
+        return LocationFinding(**{k: cfg[k] for k in OUTCOME_KEYS if cfg.get(k) is not None})
+    if name == "inverse_pde":
+        return InversePDE(**{k: cfg[k] for k in PDE_KEYS if cfg.get(k) is not None})
+    raise ValueError(f"Unknown simulator {name!r}; choose 'location_finding' or 'inverse_pde'")
 
+
+def validate_prior_config(cfg: dict, prior_cfg: dict) -> None:
+    """Reject a frozen prior with a different simulator or parameter dimension."""
+    name = cfg.get("simulator", "location_finding")
+    if name != prior_cfg.get("simulator", "location_finding"):
+        raise ValueError("The prior checkpoint uses a different simulator")
+    if (
+        "theta_dim" in prior_cfg
+        and "theta_dim" in cfg
+        and prior_cfg["theta_dim"] != cfg["theta_dim"]
+    ):
+        raise ValueError("The prior checkpoint has a different parameter dimension")
+    if cfg.get("latent_dim") != prior_cfg.get("latent_dim"):
+        raise ValueError("The prior checkpoint has a different latent representation dimension")
 
 
 def resolve_sim(flow_cfg: dict | None, **given: float | None) -> LocationFinding:
@@ -30,31 +79,81 @@ def resolve_sim(flow_cfg: dict | None, **given: float | None) -> LocationFinding
             raise ValueError(f"--{k} {v} differs from the flow's ({getattr(sim, k)})")
     return sim
 
-def build_encoder(cfg: dict, sim: LocationFinding) -> HistoryEncoder | SelfAttentionHistoryEncoder:
+
+def build_encoder(cfg: dict, sim: Simulator) -> HistoryEncoder | SelfAttentionHistoryEncoder:
     """History encoder from a config dict (the parsed arguments)."""
     y_norm = {"y_loc": cfg.get("y_loc", 0.0), "y_scale": cfg.get("y_scale", 1.0)}
     act = cfg.get("activation", LEGACY_ACTIVATION)
     if cfg["encoder"] == "deepsets":
-        return HistoryEncoder(sim.y_dim, sim.eps_dim, cfg["enc_hidden_dims"], cfg["embed_dim"], **y_norm, activation=act)
+        return HistoryEncoder(
+            sim.y_dim,
+            sim.eps_dim,
+            cfg["enc_hidden_dims"],
+            cfg["embed_dim"],
+            **y_norm,
+            activation=act,
+        )
     return SelfAttentionHistoryEncoder(
-        sim.y_dim, sim.eps_dim, cfg["enc_hidden_dims"], cfg["embed_dim"], cfg["attn_layers"], cfg["attn_heads"],
-        **y_norm, activation=act, ff_dim=cfg.get("attn_ff_dim"),
+        sim.y_dim,
+        sim.eps_dim,
+        cfg["enc_hidden_dims"],
+        cfg["embed_dim"],
+        cfg["attn_layers"],
+        cfg["attn_heads"],
+        **y_norm,
+        activation=act,
+        ff_dim=cfg.get("attn_ff_dim"),
     )
 
 
-def build_guidance(cfg: dict, sim: LocationFinding, prior: PriorFlowModel) -> LikelihoodGuidanceModel:
+def build_guidance(cfg: dict, sim: Simulator, prior: PriorFlowModel) -> LikelihoodGuidanceModel:
     """History encoder + guidance from a config dict (the parsed arguments). Freezes ``prior``."""
     hidden_dims = cfg.get("guidance_hidden_dims") or cfg["hidden_dims"]
     return LikelihoodGuidanceModel(
-        prior, build_encoder(cfg, sim), hidden_dims=hidden_dims, parametrization=cfg.get("param", "w"),
+        prior,
+        build_encoder(cfg, sim),
+        hidden_dims=hidden_dims,
+        parametrization=cfg.get("param", "w"),
         activation=cfg.get("activation", LEGACY_ACTIVATION),
     )
 
 
-def build_flow(cfg: dict, sim: LocationFinding) -> tuple[PriorFlowModel, LikelihoodGuidanceModel]:
+def build_flow(cfg: dict, sim: Simulator) -> tuple[PriorFlowModel, LikelihoodGuidanceModel]:
     """Prior flow and guidance, e.g. to load a checkpoint of train_lf_flow.py."""
-    prior = PriorFlowModel(sim.dim, hidden_dims=cfg["hidden_dims"], activation=cfg.get("activation", LEGACY_ACTIVATION))
+    if cfg.get("theta_dim", sim.dim) != sim.dim:
+        raise ValueError("The simulator's mesh/parameter dimension differs from the checkpoint")
+    prior = PriorFlowModel(
+        cfg.get("latent_dim") or sim.dim,
+        hidden_dims=cfg["hidden_dims"], activation=cfg.get("activation", LEGACY_ACTIVATION)
+    )
     return prior, build_guidance(cfg, sim, prior)
+
+
+def build_autoencoder(cfg: dict, sim: Simulator) -> FieldAutoencoder | None:
+    if not cfg.get("latent_dim"):
+        return None
+    return FieldAutoencoder(
+        sim.dim,
+        cfg["latent_dim"],
+        hidden_dims=cfg.get("autoencoder", {}).get("hidden_dims", [512, 256]),
+        mean=getattr(sim, "prior_mean", 0.0),
+        activation=cfg.get("activation", LEGACY_ACTIVATION),
+    )
+
+
+def build_posterior_sampler(checkpoint: dict, sim: Simulator, **sampling):
+    """Load a flow checkpoint; latent checkpoints return decoded field samples."""
+    cfg = checkpoint["config"]
+    prior, guidance = build_flow(cfg, sim)
+    prior.load_state_dict(checkpoint["prior"])
+    guidance.load_state_dict(checkpoint["guidance"])
+    sampler = PosteriorSampler(prior, guidance, **sampling)
+    autoencoder = build_autoencoder(cfg, sim)
+    if autoencoder is None:
+        return sampler
+    autoencoder.load_state_dict(checkpoint["autoencoder"])
+    autoencoder.eval().requires_grad_(False)
+    return DecodedPosteriorSampler(sampler, autoencoder)
 
 
 def load_policy(pk: dict, guidance: LikelihoodGuidanceModel, sim: LocationFinding) -> Policy:
@@ -64,8 +163,13 @@ def load_policy(pk: dict, guidance: LikelihoodGuidanceModel, sim: LocationFindin
         encoder.load_state_dict(pk["encoder"])
     else:
         encoder = guidance.encoder
-    policy = Policy(encoder, sim.eps_dim, pk["config"]["policy_hidden_dims"],
-                    pk["config"].get("activation", LEGACY_ACTIVATION), pk["config"].get("design_bound"),
-                    pk["config"].get("bound_type", "radial"))
+    policy = Policy(
+        encoder,
+        sim.eps_dim,
+        pk["config"]["policy_hidden_dims"],
+        pk["config"].get("activation", LEGACY_ACTIVATION),
+        pk["config"].get("design_bound"),
+        pk["config"].get("bound_type", "radial"),
+    )
     policy.net.load_state_dict(pk["policy"])
     return policy

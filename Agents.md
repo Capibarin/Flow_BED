@@ -24,3 +24,6 @@ python scripts/train_lf_joint.py --config configs/lf/joint_div.yaml --init-flow 
 Every time you want to change files in src ask me first. If you change src files act as follows:
 - Ask me if the changes are okay. 
 - Run the experiments.
+
+
+Change the README.md if not explicitly asked to. 
