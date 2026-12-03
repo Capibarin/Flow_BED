@@ -56,7 +56,7 @@ class VectorField(nn.Module):
 
     def velocity(self, t: Tensor, x: Tensor) -> Tensor:
         t = t.expand(x.shape[0])
-        v, _ = self.prior(x, t)
+        v = self.prior(x, t)
         if self.guidance is not None and self.history is not None:
             v = v + self.guidance_scale * self.guidance(x, t, self.history)
         return v

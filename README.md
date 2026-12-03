@@ -43,18 +43,17 @@ https://download.pytorch.org/whl/cu126`).
 
 ## Idea
 
-Linear path `theta_t = t theta_1 + (1 - t) theta_0`, `theta_0 ~ N(0, I)`. For this path the score and the
-velocity are related by `v_t(x) = x / t + c(t) s_t(x)` with `c(t) = sigma_t / t`, so Bayes' rule in score
-space becomes
+Linear path `theta_t = t theta_1 + (1 - t) theta_0`, `theta_0 ~ N(0, I)`. The posterior vector field is the prior
+one plus a correction that depends on the observations and designs:
 
 ```
-v_t(x | y, eps) = v_prior(x, t) + c(t) * grad_x log p_t(y | x, eps)
+v_t(x | y, eps) = v_prior(x, t) + w_t(x, y, eps)
 ```
 
-`PriorFlowModel` learns `v_prior`; `LikelihoodGuidanceModel` learns the correction `g ≈ grad_x log p_t(y | x, eps)`
-by regressing `v_prior + c(t) g` onto the conditional flow-matching target on joint simulator samples
-`(theta, eps, y)`. For several observations the term factorises, `sum_i g(x, t, y_i, eps_i)`, which the model
-does internally (with an optional mask for variable numbers of observations).
+`PriorFlowModel` learns `v_prior`; `LikelihoodGuidanceModel` learns the difference between the posterior and the
+prior vector fields, `w_t = v_t(x | y, eps) - v_prior(x, t)`, by
+regressing `w` onto `u_t - v_prior(theta_t, t)`, with `u_t` the conditional flow-matching target, on joint simulator
+samples `(theta, eps, y)`. The history of observations enters through a history encoder.
 
 `PosteriorSampler` integrates the guided field with torchdyn (`sample`, 0 → 1) and evaluates
 `log q(theta | y, eps)` by integrating the reversed field with the divergence term (`log_prob`, 1 → 0),

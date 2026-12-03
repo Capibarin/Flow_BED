@@ -11,17 +11,15 @@ Probability path (as in scRatio)
     theta_t = t * theta_1 + lambda_t * theta_0,   theta_0 ~ N(0, I)
     lambda_t = sqrt((1 - (1 - sigma_min) t)^2 + sigma t (1 - t)),   lambda_sp_t = lambda_t * d lambda_t / dt
     u_t      = theta_1 + lambda_sp_t / lambda_t * theta_0             (conditional target velocity)
-    c_t      = lambda_t^2 - lambda_sp_t * t,   c_t * score = t * u_t - theta_t   (conditional score target)
-The marginal velocity and score are linked by  v_t(x) = (x + c_t * s_t(x)) / t.
+    c_t      = lambda_t^2 - lambda_sp_t * t                           (-> 0 at t = 1; scale of the "h" output)
 
 Guidance
-    By Bayes' rule  grad log p_t(theta | y, eps) = grad log p_t(theta) + grad log p_t(y | theta, eps).
-    ``PriorFlowModel`` learns v_t and s_t of the prior. ``LikelihoodGuidanceModel`` learns
-    g ~= grad log p_t(y | theta, eps) by fitting  s_prior + g  to the posterior score, with g a sum of
-    per-observation terms (log p(y_{1:n} | theta, eps_{1:n}) = sum_i log p(y_i | theta, eps_i)).
-    Exactly, g = t / lambda_t^2 * (E[theta_1 | theta_t, y, eps] - E[theta_1 | theta_t]), and the posterior velocity is
-    v_prior + c_t / t * g. The network learns the scheduled term  w = c_t / t * g  directly, so sampling needs no
-    division by t, lambda_t or c_t:  v_post = v_prior + w.  In the score loss, c_t * g = t * w.
+    ``PriorFlowModel`` learns the prior velocity v_t. ``LikelihoodGuidanceModel`` learns the difference between
+    the posterior and the prior vector fields,
+        w_t(x, y, eps) = v_t(x | y, eps) - v_t(x),
+    by regressing w onto  u_t - v_prior(theta_t, t)  on joint samples (theta_1, eps, y), with u_t the conditional
+    target velocity above and v_prior the frozen, trained prior velocity (flow matching for the posterior field
+    v_prior + w). Sampling uses  v_post = v_prior + w.
 """
 
 from __future__ import annotations
@@ -66,7 +64,7 @@ class MLP(nn.Sequential):
 
 
 class PriorFlowModel(nn.Module):
-    """Flow matching model for the prior p(theta) that learns both the velocity and the score."""
+    """Flow matching model for the prior p(theta): learns the velocity v_t."""
 
     def __init__(
         self,
@@ -83,7 +81,12 @@ class PriorFlowModel(nn.Module):
         self.sigma_min = sigma_min
         self.sigma = sigma
         self.vf_net = MLP(dim + time_embed_dim, list(hidden_dims), dim, activation)
-        self.score_net = MLP(dim + time_embed_dim, list(hidden_dims), dim, activation)
+
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        # checkpoints saved when the prior had a second network: drop its weights
+        for k in [k for k in state_dict if k.startswith(prefix + "score_net.")]:
+            del state_dict[k]
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
     def lambda_t(self, t: Tensor) -> Tensor:
         return torch.sqrt((1 - (1 - self.sigma_min) * t) ** 2 + self.sigma * t * (1 - t))
@@ -92,10 +95,10 @@ class PriorFlowModel(nn.Module):
         """lambda_t * d lambda_t / dt."""
         return (self.sigma * (1 - 2 * t) - 2 * (1 - self.sigma_min) * (1 - (1 - self.sigma_min) * t)) / 2
 
-    def forward(self, theta_t: Tensor, t: Tensor) -> tuple[Tensor, Tensor]:
-        """Velocity v_t and score s_t at ``theta_t`` (B, d), ``t`` (B,)."""
+    def forward(self, theta_t: Tensor, t: Tensor) -> Tensor:
+        """Velocity v_t at ``theta_t`` (B, d), ``t`` (B,)."""
         h = torch.cat([theta_t, timestep_embedding(t, self.time_embed_dim)], dim=-1)
-        return self.vf_net(h), self.score_net(h)
+        return self.vf_net(h)
 
     def shared_step(self, theta1: Tensor) -> Tensor:
         theta0 = torch.randn_like(theta1)
@@ -103,20 +106,17 @@ class PriorFlowModel(nn.Module):
         lam, lam_sp = self.lambda_t(t), self.lambda_sp_t(t)
         theta_t = t * theta1 + lam * theta0
         u_t = theta1 + lam_sp / lam * theta0
-        c_t = lam**2 - lam_sp * t
-
-        v, s = self(theta_t, t[:, 0])
-        return F.mse_loss(v, u_t) + F.mse_loss(c_t * s, t * u_t - theta_t)
+        return F.mse_loss(self(theta_t, t[:, 0]), u_t)
 
 
 class LikelihoodGuidanceModel(nn.Module):
-    """Learns w = c_t / t * grad log p_t(y | theta_t, eps) on top of a frozen, trained prior.
+    """Learns w = v_posterior - v_prior, the difference of the two vector fields, on top of a frozen, trained prior.
 
-    The history {(y_i, eps_i)} enters through ``encoder`` (trained jointly with the guidance network). The posterior
-    score  s_prior + g, g = t / c_t * w,  is trained with the same score loss as the prior, on joint samples
-    (theta, eps, y) ~ p(theta) p(y | theta, eps) of shapes (B, d), (B, n, de), (B, n, dy).
+    The history {(y_i, eps_i)} enters through ``encoder`` (trained jointly with the guidance network). w is
+    regressed onto  u_t - v_prior(theta_t, t)  on joint samples (theta, eps, y) ~ p(theta) p(y | theta, eps) of
+    shapes (B, d), (B, n, de), (B, n, dy).
 
-    ``parametrization``: "w" - the network outputs w directly; "h" - it outputs h = g / t and w = c_t * h.
+    ``parametrization``: "w" - the network outputs w directly; "h" - it outputs h and w = c_t * h.
     """
 
     def __init__(
@@ -158,9 +158,8 @@ class LikelihoodGuidanceModel(nn.Module):
         lam, lam_sp = self.prior.lambda_t(t), self.prior.lambda_sp_t(t)
         theta_t = t * theta1 + lam * theta0
         u_t = theta1 + lam_sp / lam * theta0
-        c_t = lam**2 - lam_sp * t
 
         with torch.no_grad():
-            _, s_prior = self.prior(theta_t, t[:, 0])
+            v_prior = self.prior(theta_t, t[:, 0])
         w = self(theta_t, t[:, 0], self.encoder(y, eps))
-        return F.mse_loss(c_t * s_prior + t * w, t * u_t - theta_t)
+        return F.mse_loss(w, u_t - v_prior)

@@ -7,17 +7,17 @@ Phase 2 (joint): --joint-epochs x 781 steps, one-cycle (max lr 1e-4, div 20, fin
     the noise is shared by all steps of a rollout (flow times tau_i = (u_0 + i / B) mod 1 and theta_0
     per sample) and the policy sees the detached history state (unless --no-detach-policy-input).
       policy   : minimises sum_t div w(x, tau, h_{1:t}) at x = tau theta + lambda_tau theta_0 (Hutchinson, -EIG)
-      guidance : minimises sum_t of its score loss on the policy's histories h_{1:t} (designs detached),
-                 plus --random-mix x q x its score loss on a batch of q random designs (default 0)
+      guidance : minimises sum_t of its flow loss on the policy's histories h_{1:t} (designs detached),
+                 plus --random-mix x q x its flow loss on a batch of q random designs (default 0)
     The prior stays frozen after phase 1. q_min defaults to 1.
 --init-flow skips phase 1 and starts from a trained prior + guidance (e.g. an annealed checkpoint; its architecture is
     taken from that checkpoint). --design-bound bounds the policy's designs (see flow_bed.models.policy).
---objective path replaces the policy's straight-path term by the prior-path integrand -div w - w . s^h at
-    x = the prior-ODE trajectory through theta at time tau (s^h = s_prior + tau h, no division by c_tau), which is an
-    exact per-sample estimate of log q(theta | h) - log p(theta) when averaged over tau ~ U[0, 1].
+--objective path replaces the policy's straight-path term by the prior-path integrand
+    -div w - h . (tau (v_prior + w) - x)  at x = the prior-ODE trajectory through theta at time tau (w = c_tau h,
+    no division by c_tau), which is an exact per-sample estimate of log q(theta | h) - log p(theta) when averaged over tau ~ U[0, 1].
 --policy-term final replaces the policy's sum over t by the final term alone (h_{1:T}, -EIG of the whole rollout), with
     q = q_max (= T after the warm-up) instead of a random q: the sum counts the information of experiment s
-    (q - s + 1) times and favours early information. The guidance part is unchanged (score loss on every prefix
+    (q - s + 1) times and favours early information. The guidance part is unchanged (flow loss on every prefix
     h_{1:t}; the random-design batch keeps a random q ~ U{q_min, ..., q_max}).
 --policy-term final_random keeps the final term alone but with a random q ~ U{q_min, ..., q_max} (the -EIG of a
     random-length rollout, every length weighted equally).
@@ -53,19 +53,18 @@ def stratified_times(batch: int, device) -> Tensor:
     return (torch.rand(1, device=device) + torch.arange(batch, device=device) / batch) % 1
 
 
-def score_loss(guidance: LikelihoodGuidanceModel, theta1, theta0, t, history) -> Tensor:
-    """The guidance's score loss (as in shared_step) with given flow times t (B,), base noise theta0 and encoded
-    history (B, out_dim)."""
+def flow_loss(guidance: LikelihoodGuidanceModel, theta1, theta0, t, history) -> Tensor:
+    """The guidance's loss (as in shared_step: w regressed onto u_t - v_prior) with given flow times t (B,), base
+    noise theta0 and encoded history (B, out_dim)."""
     prior = guidance.prior
     t_ = t[:, None]
     lam, lam_sp = prior.lambda_t(t_), prior.lambda_sp_t(t_)
     theta_t = t_ * theta1 + lam * theta0
     u_t = theta1 + lam_sp / lam * theta0
-    c_t = lam**2 - lam_sp * t_
     with torch.no_grad():
-        _, s_prior = prior(theta_t, t)
+        v_prior = prior(theta_t, t)
     w = guidance(theta_t, t, history)
-    return F.mse_loss(c_t * s_prior + t_ * w, t_ * u_t - theta_t)
+    return F.mse_loss(w, u_t - v_prior)
 
 
 @torch.no_grad()
@@ -73,7 +72,7 @@ def prior_path(prior: PriorFlowModel, theta: Tensor, t: Tensor, steps: int) -> T
     """The prior-ODE trajectory through theta (at time 1) at per-sample times t (B,): RK4 from 1 to t."""
     h = (t - 1) / steps
     s = torch.ones_like(t)
-    f = lambda x, s: prior(x, s)[0]
+    f = prior
     x = theta
     for _ in range(steps):
         k1 = f(x, s)
@@ -110,7 +109,7 @@ def main() -> None:
     p.add_argument("--no-detach-policy-input", action="store_true",
                    help="let the policy loss backpropagate through the history state to earlier designs")
     p.add_argument("--random-mix", type=float, default=0.0,
-                   help="weight of the guidance's score loss on random designs during joint training (x q)")
+                   help="weight of the guidance's flow loss on random designs during joint training (x q)")
     p.add_argument("--out", default="checkpoints/lf_joint", help="prefix of <out>_flow.pt and <out>_policy.pt")
     p.add_argument("--log-csv", type=Path, default=None, help="one row per joint training step")
     p.add_argument("--ckpt-every", type=int, default=10)
@@ -214,13 +213,13 @@ def main() -> None:
         else:
             x = prior_path(prior, theta, tau_p, args.path_steps)
             with torch.no_grad():
-                s_prior = prior(x, tau_p)[1]
+                v_prior = prior(x, tau_p)
         x = x.requires_grad_(True)
         probe = torch.randn_like(theta)
         tau_g, theta0_g = stratified_times(B, dev), torch.randn_like(theta)
 
         # phi of every observation is computed once and stored (encoder.tokens), and the stored tokens are pooled at
-        # every step: tok_p with gradients (policy), tok_g of the detached observations (guidance score loss)
+        # every step: tok_p with gradients (policy), tok_g of the detached observations (guidance flow loss)
         enc = guidance.encoder
         tok_p, tok_g = [], []
         h = enc.pool(theta.new_zeros(B, 0, enc.embed_dim))  # empty history
@@ -234,12 +233,12 @@ def main() -> None:
                 if args.objective == "div":
                     w = guidance(x, tau_p, h)
                     policy_loss = policy_loss + hutchinson_divergence(w, x, probe, create_graph=True).mean()
-                else:  # -(prior-path integrand) = div w + w . (s_prior + tau h)
+                else:  # -(prior-path integrand) = div w + h . (tau (v_prior + w) - x), with w = c_tau h
                     w, h_out = guidance.w_and_h(x, tau_p, h)
-                    ws = (w * (s_prior + tau_p[:, None] * h_out)).sum(-1)
+                    ws = (h_out * (tau_p[:, None] * (v_prior + w) - x)).sum(-1)
                     policy_loss = policy_loss + (hutchinson_divergence(w, x, probe, create_graph=True) + ws).mean()
             tok_g.append(enc.tokens(y_new.detach(), xi.detach()))
-            guidance_loss = guidance_loss + score_loss(guidance, theta, theta0_g, tau_g, enc.pool(torch.cat(tok_g, 1)))
+            guidance_loss = guidance_loss + flow_loss(guidance, theta, theta0_g, tau_g, enc.pool(torch.cat(tok_g, 1)))
         if args.random_mix > 0:  # keep the guidance accurate off the policy's histories
             guidance_loss = guidance_loss + args.random_mix * q * guidance.shared_step(sim.sample_joint(B, q_mix, dev))
 
@@ -251,7 +250,7 @@ def main() -> None:
         lr = opt_p.param_groups[0]["lr"]
         opt_p.step()
         sched_p.step()
-        # guidance + encoder: score loss on the policy's (detached) histories
+        # guidance + encoder: flow loss on the policy's (detached) histories
         opt_g.zero_grad()
         guidance_loss.backward()
         torch.nn.utils.clip_grad_norm_(g_params, max_norm=5.0)

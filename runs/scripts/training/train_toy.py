@@ -34,7 +34,7 @@ def main() -> None:
     dev = torch.device(args.device)
     sim = LinearGaussian(args.dim, args.noise)
 
-    # 1) prior flow: velocity + score
+    # 1) prior flow
     prior = PriorFlowModel(args.dim, hidden_dims=args.hidden_dims, activation=args.activation).to(dev)
     opt = torch.optim.Adam(prior.parameters(), lr=args.lr)
     for step in range(args.steps):

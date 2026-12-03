@@ -72,11 +72,10 @@ def guidance_step_tmix(guidance, batch):
     lam, lam_sp = guidance.prior.lambda_t(t), guidance.prior.lambda_sp_t(t)
     theta_t = t * theta1 + lam * theta0
     u_t = theta1 + lam_sp / lam * theta0
-    c_t = lam**2 - lam_sp * t
     with torch.no_grad():
-        _, s_prior = guidance.prior(theta_t, t[:, 0])
+        v_prior = guidance.prior(theta_t, t[:, 0])
     w = guidance(theta_t, t[:, 0], guidance.encoder(y, eps))
-    return F.mse_loss(c_t * s_prior + t * w, t * u_t - theta_t)
+    return F.mse_loss(w, u_t - v_prior)
 
 
 def mixed_taus(b: int, q: int, Q: int, gen: torch.Generator, device) -> torch.Tensor:

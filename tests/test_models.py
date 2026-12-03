@@ -29,8 +29,7 @@ def models():
 def test_prior_shapes_and_loss(models):
     prior, _ = models
     theta = torch.randn(8, D)
-    v, s = prior(theta, torch.rand(8))
-    assert v.shape == s.shape == (8, D)
+    assert prior(theta, torch.rand(8)).shape == (8, D)
     assert prior.shared_step(theta).ndim == 0
 
 
@@ -98,8 +97,7 @@ def test_identity_flow_logprob_is_gaussian(solver_kw, tol):
 
     class Zero(PriorFlowModel):
         def forward(self, theta_t, t):
-            v, s = super().forward(theta_t, t)
-            return 0.0 * v, s
+            return 0.0 * super().forward(theta_t, t)
 
     sampler = PosteriorSampler(Zero(D, hidden_dims=[8]), **solver_kw)
     theta = torch.randn(10, D)
