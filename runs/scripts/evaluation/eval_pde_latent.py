@@ -16,10 +16,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.tri as mtri
 
-from flow_bed.lf.builders import build_posterior_sampler, build_sim
-from flow_bed.lf.latent import mass_tensor
-from flow_bed.lf.training import sample_training_joint
 from flow_bed.models import PosteriorSampler
+from flow_bed.pipeline.builders import build_posterior_sampler, build_sim
+from flow_bed.pipeline.latent import mass_tensor
+from flow_bed.pipeline.training import sample_training_joint
 
 
 @torch.no_grad()

@@ -1,6 +1,6 @@
 # Posterior flow on a learned 64-dimensional representation of the nodal field m.
 # Baseline settings, not a reproduction of the paper's LANO model or tuned training recipe.
-# python runs/scripts/training/train_lf_flow.py --config runs/configs/pde/flow_attn.yaml
+#   python runs/scripts/training/train_flow.py --config runs/configs/pde/flow_attn.yaml
 simulator: inverse_pde
 out: checkpoints/pde_latent64.pt
 mesh: paper                  # 7,863-dimensional parameter; set structured for cheaper experiments
@@ -52,3 +52,8 @@ attn_heads: 4
 attn_ff_dim: 256
 ckpt_every: 10
 seed: 42
+# run
+init_prior: null
+init_flow: null
+prior_only: false
+device: cuda

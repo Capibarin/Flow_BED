@@ -19,9 +19,9 @@ import lf_rollout_figures as lrf
 import torch
 from matplotlib.lines import Line2D
 
-from flow_bed.lf import rollouts
-from flow_bed.lf.builders import build_flow, load_policy, resolve_sim
-from flow_bed.lf.true_posterior import true_posterior_samples
+from flow_bed.pipeline import rollouts
+from flow_bed.pipeline.builders import build_flow, load_policy, resolve_sim
+from flow_bed.pipeline.true_posterior import true_posterior_samples
 
 
 def legend(fig, y):  # as lrf.legend, labelled as the true posterior

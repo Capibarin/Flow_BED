@@ -1,135 +1,98 @@
-"""Stage 2 for location finding: train the design policy on top of the frozen flow from runs/scripts/training/train_lf_flow.py.
+"""Stage 2 for location finding: train the design policy on top of the frozen flow from runs/scripts/training/train_flow.py.
 
-The policy shares the guidance model's (frozen) history encoder and only its head is trained; with --own-encoder it has
+The policy shares the guidance model's (frozen) history encoder and only its head is trained; with own_encoder it has
 a separate, freshly initialised history encoder that is trained with the head. Settings:
-400 epochs x 781 steps, Adam with a one-cycle schedule (max lr 1e-4), gradient clipping at 5, and
-q ~ U{q_min, ..., q_max} adaptive steps per batch. Both utilities target EIG = E[log p(theta | h)] - E[log p(theta)]:
+400 epochs x 781 steps, Adam with a one-cycle schedule (max lr 1e-4), gradient clipping at 5, and rollouts of Q
+adaptive experiments. All utilities target EIG = E[log p(theta | h)] - E[log p(theta)]:
 
---utility divergence  EIG = -E[div_x w(x, tau, h)] at x = tau * theta + lambda_tau * theta_0, tau ~ U[0, 1]
-                      (the posterior flow contracts more than the prior flow). One tau
-                      per batch and one theta_0 per sample are shared by all steps, and the policy minimises
-                      sum_{t=1..q} div w(x, tau, h_{1:t}) (exact divergence by default; with Hutchinson, one
-                      probe per sample, also shared by all steps).
---utility density     E[log q(theta | h_{1:q})] at the end of the rollout (Barber-Agakov lower bound on EIG), with
+utility divergence  EIG = -E[div_x w(x, tau, h)] at x = tau * theta + lambda_tau * theta_0, tau ~ U[0, 1]
+                      (the posterior flow contracts more than the prior flow), on the final history h_{1:q}: the
+                      policy minimises div w(x, tau, h_{1:q}) averaged over n_tau flow times per batch (each tau
+                      shared by the batch) with one theta_0 per sample and tau (exact divergence, or Hutchinson with
+                      one probe per sample and tau). The rollout is shared by all n_tau flow times.
+utility density     E[log q(theta | h_{1:q})] at the end of the rollout (Barber-Agakov lower bound on EIG), with
                       log q from the guided flow ODE (dopri5 by default, Hutchinson divergence by default, autograd).
---policy-term final   (divergence utility) the final term div w(x, tau, h_{1:q}) alone, with q = q_max (= Q after the
-                      warm-up) instead of a random q: -EIG of the whole rollout. The sum counts the information of
-                      experiment s (q - s + 1) times and favours early information.
---policy-term final_random  the final term alone, like final, but with q ~ U{q_min, ..., q_max} as for sum: experiment
-                      s counts once when q >= s, so the weights fall linearly instead of quadratically.
---greedy              (divergence utility, sum) each observation's token is detached once its own step's term is
-                      computed, and so is the policy input: the term at step t trains only design t (its one-step
-                      information gain). Without it, the term at step t also reaches every earlier
-                      design through the history tokens.
---tau-max             (divergence utility) tau ~ U[0, tau_max]: the information about theta blurred by noise of std
+utility j_loss      omega_tau E||w||^2 at the same points as divergence (omega_tau = tau / c_tau): the plug-in
+                      estimate of the EIG rate, whose integral over tau is the EIG; not a bound.
+utility j_bound     J = omega_tau E[2 <w, r> - ||w||^2] with r = u_tau - v_prior(x), a lower bound on the EIG rate
+                      (equal at w = w*); no divergence. See flow_bed.pipeline.policy_loss.
+prior_field         (j_bound) the prior score in r: "learned" (the frozen prior network) or "gaussian" (analytic,
+                      s = -x / (tau^2 + lambda_tau^2), exact for theta ~ N(0, I); J is then a certified bound).
+The rollout length is q = q_max, ramped from q_min to Q over the first 0.2% of the steps: the loss is -EIG of the
+whole rollout, the policy's objective for a fixed number of experiments.
+detach_policy_input the history the policy reads is detached: the loss reaches each design only through its own
+                      observation, not through the policy's later inputs.
+tau_max             (divergence and J utilities) tau ~ U[0, tau_max]: the information about theta blurred by noise of std
                       (1 - tau_max) / tau_max, which caps the reward for resolving a source beyond that scale;
-                      --tau-anneal-frac f raises tau_max linearly to 1 over the last f of the steps (the policy at the
+                      tau_anneal_frac f raises tau_max linearly to 1 over the last f of the steps (the policy at the
                       start of the annealing is also saved as <out>_before_anneal.pt).
---tau-coarse A B      (divergence utility) per batch, tau ~ Beta(A, B) with probability alpha, else tau ~ U[0, 1] (a
-                      coarse-scale curriculum, biased while alpha > 0); --tau-mix W N: alpha = 1 for the first W of the
+tau_coarse A B      (divergence and J utilities) per batch, tau ~ Beta(A, B) with probability alpha, else tau ~ U[0, 1] (a
+                      coarse-scale curriculum, biased while alpha > 0); tau_mix W N: alpha = 1 for the first W of the
                       steps, falls linearly to 0 over the next N, and is 0 for the rest.
---tau-density file    (divergence utility) tau ~ 0.95 rho + 0.05 U[0, 1] with rho ∝ the design-gradient RMS of
-                      runs/scripts/analysis/tau_rms.py (policy designs, q ~ U{1..30}, Hutchinson; the JSON file), and
-                      the loss weighted by 1 / (0.95 rho + 0.05): unbiased, with less gradient variance than U[0, 1]
-                      (the uniform part bounds the weights by 20).
---config file.yaml   sets the defaults of these arguments (see runs/configs/lf and flow_bed.config).
 
-    python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml --out checkpoints/lf_policy_div.pt
-    python runs/scripts/training/train_lf_policy.py --utility divergence --out checkpoints/lf_policy_div.pt
-    python runs/scripts/training/train_lf_policy.py --utility density --batch 64 --out checkpoints/lf_policy_density.pt
+eval_every n        every n epochs (and before training) the policy is evaluated on fixed validation rollouts of length
+                      Q with the eval_metrics (flow_bed.pipeline.policy_eval: eig_div, eig_j, j_bound, ba, true_eig, spce with
+                      eval_spce_L contrastive samples where the simulator has a likelihood); rows go to eval_csv, and
+                      the policy with the best value of its utility's metric (or, if that is not evaluated, of the
+                      first metric) is saved as <out>_best.pt.
+
+All settings come from the YAML file given by --config (required, the only argument); every field of
+PolicyConfig in flow_bed.schemas must be in it, and unknown keys are errors (see flow_bed.config).
+
+    python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml
 """
 
 from __future__ import annotations
 
-import argparse
 import csv
 import shutil
 import time
-from pathlib import Path
 
-import numpy as np
 import torch
 
-from flow_bed.config import parse_args
-from flow_bed.lf.builders import ENCODER_KEYS, build_encoder, build_flow, build_sim
-from flow_bed.lf.tau_density import load_rho, sample_tau
-from flow_bed.lf.training import q_max_at
+from flow_bed.config import ConfigError, parse_config
 from flow_bed.models import PosteriorSampler
 from flow_bed.models.policy import Policy
-from flow_bed.models.posterior_sampler import exact_divergence, hutchinson_divergence
+from flow_bed.pipeline.builders import (
+    ENCODER_KEYS,
+    OUTCOME_KEYS,
+    build_encoder,
+    build_flow,
+    build_sim,
+)
+from flow_bed.pipeline.policy_eval import SELECT, evaluate_policy
+from flow_bed.pipeline.policy_loss import (
+    density_loss,
+    divergence_loss,
+    flow_time_point,
+    j_bound_loss,
+    j_loss,
+    rollout,
+)
+from flow_bed.pipeline.training import q_max_at
+from flow_bed.schemas import PolicyConfig
 
-RHO_FLOOR = 0.05  # --tau-density: weight of the uniform part of the sampling density
 
-def main() -> None:
-    p = argparse.ArgumentParser()
-    p.add_argument("--flow-ckpt", type=Path, default=Path("checkpoints/lf_flow.pt"))
-    p.add_argument("--utility", choices=["divergence", "density"], default="divergence")
-    p.add_argument("--Q", type=int, default=30, help="number of adaptive steps (time horizon)")
-    p.add_argument("--q-min", type=int, default=2)
-    p.add_argument("--epochs", type=int, default=400)
-    p.add_argument("--steps-per-epoch", type=int, default=781)
-    p.add_argument("--batch", type=int, default=256)
-    p.add_argument("--lr", type=float, default=1e-4)
-    p.add_argument("--policy-hidden-dims", type=int, nargs="+", default=[128, 128, 128, 128])
-    p.add_argument("--activation", choices=["silu", "selu"], default="silu",
-                   help="activation of the policy head (and of its own encoder with --own-encoder)")
-    p.add_argument("--design-bound", type=float, default=None,
-                   help="bound s on the designs (default: unbounded); see flow_bed.models.policy")
-    p.add_argument("--bound-type", choices=["radial", "coord"], default="radial",
-                   help="radial: |eps| < s; coord: each coordinate in (-s, s)")
-    p.add_argument("--divergence", choices=["exact", "hutchinson"], default=None,
-                   help="divergence estimator (default: exact for --utility divergence, hutchinson for density)")
-    p.add_argument("--solver", default="dopri5", help="ODE solver for --utility density")
-    p.add_argument("--tol", type=float, default=1e-3, help="atol = rtol of adaptive solvers for --utility density")
-    p.add_argument("--n-steps", type=int, default=20, help="steps of fixed-step solvers for --utility density")
-    p.add_argument("--out", type=Path, default=Path("checkpoints/lf_policy.pt"))
-    p.add_argument("--log-csv", type=Path, default=None, help="write one row per training step (for convergence plots)")
-    p.add_argument("--detach-policy-input", action="store_true",
-                   help="detach the encoded history the policy sees: no gradient through its input")
-    p.add_argument("--own-encoder", action="store_true",
-                   help="give the policy its own history encoder (fresh, trained with the head) instead of the flow's")
-    p.add_argument("--policy-enc-hidden-dims", type=int, nargs="+", default=None,
-                   help="hidden dims of the policy's own encoder (default: as the flow's encoder)")
-    p.add_argument("--policy-term", choices=["sum", "final", "final_random"], default="sum",
-                   help="divergence utility: sum over the rollout's steps, or its final term only with q = q_max "
-                        "(final) or with a random q (final_random)")
-    p.add_argument("--greedy", action="store_true",
-                   help="divergence utility, sum: detach every history token after its own step's term (and the "
-                        "policy input), so each term trains only its own design")
-    p.add_argument("--tau-max", type=float, default=1.0, help="divergence utility: tau ~ U[0, tau_max]")
-    p.add_argument("--tau-anneal-frac", type=float, default=0.0,
-                   help="raise tau_max linearly to 1 over this last fraction of the steps")
-    p.add_argument("--tau-coarse", type=float, nargs=2, default=None, metavar=("A", "B"),
-                   help="divergence utility: mix tau ~ Beta(A, B) into U[0, 1] with weight alpha (see --tau-mix)")
-    p.add_argument("--tau-mix", type=float, nargs=2, default=[0.1, 0.8], metavar=("W", "N"),
-                   help="--tau-coarse: alpha = 1 for the first W of the steps, then linearly to 0 over the next N")
-    p.add_argument("--tau-density", type=Path, default=None,
-                   help="divergence utility: tau from the variance-optimal density of this tau_rms.py JSON, loss "
-                        "weighted by 1 / density (unbiased)")
-    p.add_argument("--ckpt-every", type=int, default=10, help="also save the policy to --out every this many epochs")
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    p.add_argument("--seed", type=int, default=42)
-    args = parse_args(p)
-    if args.divergence is None:
-        args.divergence = "exact" if args.utility == "divergence" else "hutchinson"
+def main(argv: list[str] | None = None) -> None:
+    args = parse_config(PolicyConfig, argv, description=__doc__.split("\n")[0])
     if args.own_encoder and args.detach_policy_input:
-        p.error("--detach-policy-input would leave the policy's own encoder untrained")
-    if args.greedy:
-        if args.utility != "divergence" or args.policy_term != "sum" or args.own_encoder:
-            p.error("--greedy needs --utility divergence, --policy-term sum and the flow's encoder")
-        args.detach_policy_input = True  # else design t reaches later terms through the policy's next input
-    tau_options = [args.tau_coarse is not None, args.tau_density is not None, args.tau_max < 1 or args.tau_anneal_frac > 0]
+        raise ConfigError("detach_policy_input would leave the policy's own encoder untrained")
+    tau_options = [args.tau_coarse is not None, args.tau_max < 1 or args.tau_anneal_frac > 0]
     if sum(tau_options) > 1:
-        p.error("--tau-coarse, --tau-density and --tau-max / --tau-anneal-frac are mutually exclusive")
-    if any(tau_options) and args.utility != "divergence":
-        p.error("the tau options need --utility divergence")
+        raise ConfigError("tau_coarse and tau_max / tau_anneal_frac are mutually exclusive")
+    flow_time = args.utility != "density"  # the utility is evaluated at flow times tau
+    if any(tau_options) and not flow_time:
+        raise ConfigError("the tau options need a flow-time utility (divergence, j_loss, j_bound)")
+    if args.n_tau < 1 or (args.n_tau > 1 and not flow_time):
+        raise ConfigError("n_tau must be at least 1, and more than 1 needs a flow-time utility")
+    if args.prior_field == "gaussian" and args.utility != "j_bound":
+        raise ConfigError("prior_field: gaussian is only used by utility: j_bound")
+    if args.eval_every is not None and min(args.eval_every, args.eval_batch, args.eval_n_tau) < 1:
+        raise ConfigError("eval_every, eval_batch and eval_n_tau must be positive")
     if args.tau_coarse is not None and sum(args.tau_mix) > 1:
-        p.error("--tau-mix W N needs W + N <= 1")
+        raise ConfigError("tau_mix [W, N] needs W + N <= 1")
     cfg = {**vars(args), "flow_ckpt": str(args.flow_ckpt), "out": str(args.out), "log_csv": str(args.log_csv),
-           "tau_density": str(args.tau_density)}
-    if args.tau_density is not None:
-        rho_taus, rho = load_rho(args.tau_density)
-        cfg["tau_rho"] = {"taus": rho_taus.tolist(), "rho": rho.tolist(), "floor": RHO_FLOOR}  # as used
+           "eval_csv": str(args.eval_csv)}
     if args.tau_coarse is not None:
         coarse = torch.distributions.Beta(*args.tau_coarse)
 
@@ -139,7 +102,7 @@ def main() -> None:
     # frozen flow: prior, guidance and history encoder; the outcome model (sigma, m) is the flow's
     ck = torch.load(args.flow_ckpt, map_location=dev)
     sim = build_sim(ck["config"])
-    cfg.update(sigma=sim.sigma, m=sim.m)
+    cfg.update({k: getattr(sim, k) for k in OUTCOME_KEYS if hasattr(sim, k)})  # location finding only
     if args.own_encoder:
         cfg["policy_encoder"] = {k: ck["config"][k] for k in ENCODER_KEYS if k in ck["config"]}
         cfg["policy_encoder"]["activation"] = args.activation
@@ -173,87 +136,116 @@ def main() -> None:
         args.log_csv.parent.mkdir(parents=True, exist_ok=True)
         log_file = open(args.log_csv, "w", newline="")  # noqa: SIM115 (closed after training)
         writer = csv.writer(log_file)
-        writer.writerow(["step", "epoch", "q", "loss", "loss_per_q", "lr", "nfe", "seconds", "tau", "tau_weight"])
+        writer.writerow(["step", "epoch", "q", "loss", "loss_per_q", "lr", "nfe", "seconds", "tau"])
 
-    def save(epoch: int) -> None:
-        ck_out = {"config": cfg, "policy": policy.net.state_dict(), "epoch": epoch}
+    def save(epoch: int, path=None, **extra) -> None:
+        ck_out = {"config": cfg, "policy": policy.net.state_dict(), "epoch": epoch, **extra}
         if args.own_encoder:
             ck_out["encoder"] = policy.encoder.state_dict()
-        torch.save(ck_out, args.out)
+        torch.save(ck_out, args.out if path is None else path)
+
+    eval_keys = list(dict.fromkeys(args.eval_metrics))  # in the given order, without repeats
+    if args.eval_every is not None and not eval_keys:
+        raise ConfigError("eval_metrics must name at least one metric when eval_every is set")
+    if "spce" in eval_keys and not hasattr(sim, "log_likelihood"):
+        raise ConfigError(f"eval_metrics: spce needs a likelihood, which {type(sim).__name__} does not have")
+    if "true_eig" in eval_keys and not hasattr(sim, "analytic_eig"):
+        raise ConfigError(f"eval_metrics: true_eig needs an analytic EIG, which {type(sim).__name__} does not have")
+    if ("spce" in eval_keys) != (args.eval_spce_L is not None):
+        raise ConfigError("eval_spce_L is set exactly when eval_metrics contains spce")
+    select = SELECT[args.utility] if SELECT[args.utility] in eval_keys else (eval_keys or [None])[0]
+    eval_file = eval_writer = None
+    if args.eval_every is not None and args.eval_csv is not None:
+        args.eval_csv.parent.mkdir(parents=True, exist_ok=True)
+        eval_file = open(args.eval_csv, "w", newline="")  # noqa: SIM115 (closed after training)
+        eval_writer = csv.writer(eval_file)
+        eval_writer.writerow(["epoch", "step", *eval_keys, "seconds"])
+    best = [-float("inf")]
+    best_path = args.out.with_name(args.out.stem + "_best.pt")
+
+    def evaluate(epoch: int) -> None:
+        """Validation metrics of the current policy; keeps <out>_best.pt."""
+        metrics = evaluate_policy(
+            policy, guidance, prior, sampler, sim, eval_keys, q=args.Q, batch=args.eval_batch,
+            n_tau=args.eval_n_tau, divergence=args.divergence, prior_field=args.prior_field,
+            spce_contrastive=args.eval_spce_L, seed=args.seed + 1, device=dev,
+        )
+        if eval_writer is not None:
+            eval_writer.writerow([epoch, epoch * args.steps_per_epoch, *(f"{metrics[k]:.6g}" for k in eval_keys),
+                                  f"{time.time() - t0:.1f}"])
+            eval_file.flush()
+        print(f"[policy-{args.utility}] eval epoch {epoch:4d}  "
+              + "  ".join(f"{k} {metrics[k]:.4f}" for k in eval_keys), flush=True)
+        if metrics[select] > best[0]:
+            best[0] = metrics[select]
+            save(epoch, best_path, eval=metrics)
+
+    def draw_tau(step: int, tau_max: float) -> torch.Tensor:
+        """One flow time of the divergence / J utilities for this step (drawn n_tau times)."""
+        if args.tau_coarse is not None:  # Beta(A, B) with probability alpha, else U[0, 1]
+            w0, n = args.tau_mix
+            alpha = 1.0 if step < w0 * total else max(0.0, 1 - (step / total - w0) / n) if n > 0 else 0.0
+            return coarse.sample() if torch.rand(()) < alpha else torch.rand(())
+        return tau_max * torch.rand(1, device=dev)  # U[0, tau_max]
 
     t0 = time.time()
+    if args.eval_every is not None:
+        evaluate(0)
     for step in range(total):
         if args.tau_anneal_frac > 0 and step == anneal_start:
             save(step // args.steps_per_epoch)
             shutil.copy(args.out, args.out.with_name(args.out.stem + "_before_anneal.pt"))
         frac = max(0.0, (step - anneal_start) / max(total - anneal_start, 1)) if args.tau_anneal_frac > 0 else 0.0
         tau_max = args.tau_max + (1 - args.tau_max) * frac
-        q_max = q_max_at(step, args.q_min, args.Q, warmup)
-        q = q_max if args.policy_term == "final" else int(torch.randint(args.q_min, q_max + 1, ()))
+        q = q_max_at(step, args.q_min, args.Q, warmup)  # rollout length
         theta = sim.sample_prior(args.batch, dev)
-        tau_weight = 1.0
+        if flow_time:
+            taus = torch.cat([draw_tau(step, tau_max).reshape(1).to(dev) for _ in range(args.n_tau)])
+            point = flow_time_point(prior, theta, taus)  # drawn before the rollout
+
+        # Rollout
+        history = rollout(policy, guidance.encoder, sim, theta, q, detach_policy_input=args.detach_policy_input)
+
+        # Loss computation
         if args.utility == "divergence":
-            # one tau per batch and one theta_0 per sample, shared by all steps of the rollout
-            if args.tau_coarse is not None:
-                w0, n = args.tau_mix
-                alpha = 1.0 if step < w0 * total else max(0.0, 1 - (step / total - w0) / n) if n > 0 else 0.0
-                tau0 = coarse.sample() if torch.rand(()) < alpha else torch.rand(())
-            elif args.tau_density is not None:
-                u = torch.rand(2)
-                tau0 = u[1] if u[0] < RHO_FLOOR else torch.tensor(float(sample_tau(rho_taus, rho, u[1].numpy())))
-                tau_weight = 1 / ((1 - RHO_FLOOR) * float(np.interp(float(tau0), rho_taus, rho)) + RHO_FLOOR)
-            else:
-                tau0 = tau_max * torch.rand(1, device=dev)  # as before the tau options
-            tau = tau0.to(dev).expand(args.batch)
-            lam = prior.lambda_t(tau)[:, None]
-            x = (tau[:, None] * theta + lam * torch.randn_like(theta)).requires_grad_(True)
-            probe = torch.randn_like(theta)  # Hutchinson probe, shared by all steps
-        # phi of every observation is computed once and stored (encoder.tokens), and the stored tokens are pooled at
-        # every step: tok_f for the flow's encoder, tok_o for the policy's own encoder (--own-encoder)
-        enc_f, enc_o = guidance.encoder, (policy.encoder if args.own_encoder else None)
-        tok_f, tok_o = [], []
-        h_f = enc_f.pool(theta.new_zeros(args.batch, 0, enc_f.embed_dim))  # empty history
-        h_o = enc_o.pool(theta.new_zeros(args.batch, 0, enc_o.embed_dim)) if enc_o is not None else None
-        loss = 0.0
-        for t in range(q):
-            h_in = h_o if enc_o is not None else (h_f.detach() if args.detach_policy_input else h_f)
-            xi = policy.design(h_in)[:, None]  # next design (B, 1, dx), from the history so far
-            y_new = sim.simulate(theta, xi)  # reparametrised: gradients reach the design
-            tok = enc_f.tokens(y_new, xi)
-            h_f = enc_f.pool(torch.cat(tok_f + [tok], dim=1))
-            tok_f.append(tok.detach() if args.greedy else tok)  # greedy: later terms do not reach this design
-            if enc_o is not None:
-                tok_o.append(enc_o.tokens(y_new, xi))
-                h_o = enc_o.pool(torch.cat(tok_o, dim=1))
-            if args.utility == "divergence" and (args.policy_term == "sum" or t == q - 1):
-                w = guidance(x, tau, h_f)
-                if args.divergence == "exact":
-                    div = exact_divergence(w, x, create_graph=True)
-                else:
-                    div = hutchinson_divergence(w, x, probe, create_graph=True)
-                loss = loss + div.mean()
-        if args.utility == "density":
+            loss = divergence_loss(guidance, point, history, divergence=args.divergence)
+        elif args.utility == "j_loss":
+            loss = j_loss(guidance, prior, point, history)
+        elif args.utility == "j_bound":
+            loss = j_bound_loss(guidance, prior, point, history, prior_field=args.prior_field)
+        else:
             nfe[0] = 0
-            loss = -sampler.log_prob(theta, h_f).mean()
+            loss = density_loss(sampler, theta, history)
 
         opt.zero_grad()
-        (tau_weight * loss).backward()  # tau_weight: 1, or 1 / rho with --tau-density
+        loss.backward()
         torch.nn.utils.clip_grad_norm_(params, max_norm=5.0)
         lr = opt.param_groups[0]["lr"]
         opt.step()
         sched.step()
         if writer is not None:
             nfe_step = nfe[0] if args.utility == "density" else ""
-            writer.writerow([step, step // args.steps_per_epoch, q, f"{loss.item():.6g}", f"{loss.item() / q:.6g}",
-                             f"{lr:.6g}", nfe_step, f"{time.time() - t0:.1f}",
-                             f"{tau[0].item():.4f}" if args.utility == "divergence" else "",
-                             f"{tau_weight:.4g}" if args.utility == "divergence" else ""])
+            writer.writerow(
+                [
+                    step,
+                    step // args.steps_per_epoch,
+                    q,
+                    f"{loss.item():.6g}",
+                    f"{loss.item() / q:.6g}",
+                    f"{lr:.6g}",
+                    nfe_step,
+                    f"{time.time() - t0:.1f}",
+                    ";".join(f"{t:.4f}" for t in point.taus(args.batch).tolist()) if flow_time else "",
+                ]
+            )
         if (step + 1) % args.steps_per_epoch == 0:
             epoch = (step + 1) // args.steps_per_epoch
             if log_file is not None:
                 log_file.flush()
             if epoch % args.ckpt_every == 0:
                 save(epoch)
+            if args.eval_every is not None and (epoch % args.eval_every == 0 or epoch == args.epochs):
+                evaluate(epoch)
             extra = f"  nfe {nfe[0]}" if args.utility == "density" else ""
             mem = torch.cuda.max_memory_allocated(dev) / 2**30 if dev.type == "cuda" else 0.0
             print(f"[policy-{args.utility}] epoch {epoch:4d}  q {q:2d}  loss {loss.item():.4f}{extra}  "
@@ -262,6 +254,8 @@ def main() -> None:
     save(args.epochs)
     if log_file is not None:
         log_file.close()
+    if eval_file is not None:
+        eval_file.close()
     print(f"saved {args.out}")
 
 

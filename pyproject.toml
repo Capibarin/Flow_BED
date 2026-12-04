@@ -17,6 +17,7 @@ dependencies = [
     "scikit-fem>=11",
     "lightning>=2.4",
     "pyyaml>=6",
+    "pydantic>=2",
     "matplotlib>=3.7",
 ]
 

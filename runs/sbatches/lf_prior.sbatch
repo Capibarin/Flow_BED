@@ -12,4 +12,5 @@ set -e
 OUT=checkpoints/runs/prior
 mkdir -p $OUT
 
-python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/prior.yaml --out $OUT/prior.pt
+python runs/sbatches/make_config.py runs/configs/lf/prior.yaml $OUT/prior.yaml "{out: $OUT/prior.pt}"
+python runs/scripts/training/train_flow.py --config $OUT/prior.yaml

@@ -1,0 +1,18 @@
+# Full four-stage policy run on the completed latent-64 posterior.
+# python runs/scripts/pde/train_pde_policy.py --config runs/configs/pde/policy_div.yaml
+flow_ckpt: checkpoints/runs/pde_latent64_20261109_000850/flow.pt
+out: checkpoints/pde_policy/policy.pt
+device: cuda
+seed: 42
+epochs: 400
+steps_per_epoch: 50
+batch: 256
+lr: 1.0e-4
+policy_hidden_dims: [128, 128, 128]
+activation: silu
+trace_probes: 4
+action_noise_std: 0.5
+action_noise_decay_fraction: 0.8
+validation_cases: 128
+validation_probes: 8
+validate_every: 100

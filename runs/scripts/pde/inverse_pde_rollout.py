@@ -1,6 +1,6 @@
 """Simulate one prior draw and save concentration snapshots, animation, and raw data.
 
-python runs/scripts/figures/inverse_pde_rollout.py --mesh paper --seed 0
+python runs/scripts/pde/inverse_pde_rollout.py --mesh paper --seed 0
 """
 
 from __future__ import annotations

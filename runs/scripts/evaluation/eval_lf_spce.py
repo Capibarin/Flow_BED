@@ -19,7 +19,7 @@ from pathlib import Path
 import torch
 from torch import Tensor
 
-from flow_bed.lf.builders import build_flow, load_policy, resolve_sim
+from flow_bed.pipeline.builders import build_flow, load_policy, resolve_sim
 from flow_bed.simulators.location_finding import LocationFinding
 
 

@@ -9,6 +9,8 @@ Defaults: K = 2, dx = 2, a = 1, b = 0.1, m = 1e-4, sigma = 0.5.
 
 from __future__ import annotations
 
+import math
+
 import torch
 from torch import Tensor
 
@@ -35,6 +37,11 @@ class LocationFinding:
         sources = theta.reshape(-1, 1, self.n_sources, self.dx)  # (B, 1, K, dx)
         dist2 = ((eps[:, :, None, :] - sources) ** 2).sum(-1)  # (B, n, K)
         return torch.log(self.b + (self.a / (self.m + dist2)).sum(-1, keepdim=True))
+
+    def log_likelihood(self, theta: Tensor, eps: Tensor, y: Tensor) -> Tensor:
+        """log p(y | theta, eps) summed over observations: theta (B, K * dx), eps (B, n, dx), y (B, n, 1) -> (B,)."""
+        r = (y - self.log_mu(theta, eps)) / self.sigma
+        return (-0.5 * r**2 - math.log(self.sigma) - 0.5 * math.log(2 * math.pi)).sum((-2, -1))
 
     def simulate(self, theta: Tensor, eps: Tensor) -> Tensor:
         """theta (B, K * dx), eps (B, n, dx) -> y (B, n, 1)."""

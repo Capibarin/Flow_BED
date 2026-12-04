@@ -1,24 +1,22 @@
-# Decoupled policy on a frozen flow as checkpoints/lf_policy_div_hutch_silu_b5_attn400k.pt: divergence utility
-# (Hutchinson), sum over the rollout's steps, 400 x 781 steps (one-cycle, max lr 1e-4, 2% warm-up).
-# Variants, as command-line flags on top of this file: --detach-policy-input (the best so far, sPCE 11.75 at seed 43,
-# one seed), --policy-term final_random (8.86 at seed 42, 8.64 at seed 43), --greedy. The outcome model (sigma, m)
-# is the flow's.
-# runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml --out ...
-#     [--flow-ckpt ...] [--seed ...]
+# Decoupled policy on a frozen flow: divergence utility (Hutchinson) on the final history of a rollout of Q
+# experiments (-EIG of the whole rollout), 400 x 781 steps (one-cycle, max lr 1e-4, 2% warm-up). Variant (copy this
+# file and change the key): detach_policy_input: true. The outcome model (sigma, m) is the flow's.
+#   python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml
 flow_ckpt: checkpoints/train_curve_anneal_silu/ckpts/s1_400k_attn.pt
-utility: divergence
+out: checkpoints/lf_policy_div.pt
+log_csv: checkpoints/logs/lf_policy_div.csv
+utility: divergence          # divergence | density | j_loss | j_bound
 divergence: hutchinson
+prior_field: learned         # j_bound only: learned | gaussian (analytic, theta ~ N(0, I))
 # how the policy is trained
-policy_term: sum             # sum | final | final_random
 detach_policy_input: false   # no gradient through the history the policy sees
-greedy: false                # sum only: each step's term trains only its own design (sets detach_policy_input)
 own_encoder: false           # policy has its own history encoder instead of the flow's
 policy_enc_hidden_dims: null # own_encoder only (default: as the flow's encoder)
+n_tau: 10                    # divergence and J: flow times per training step (each on the whole batch)
 tau_max: 1.0
 tau_anneal_frac: 0.0
 tau_coarse: null             # [A, B]: mix tau ~ Beta(A, B) into U[0, 1] (curriculum, see tau_mix)
 tau_mix: [0.1, 0.8]          # tau_coarse: coarse only for the first 10%, annealed to uniform over 80%
-tau_density: null            # tau_rms.py JSON: tau ~ variance-optimal rho, loss weighted by 1 / rho
 Q: 30
 q_min: 2
 epochs: 400
@@ -34,4 +32,13 @@ solver: dopri5
 tol: 1.0e-3
 n_steps: 20
 ckpt_every: 10
+# periodic evaluation on fixed validation rollouts (flow_bed.pipeline.policy_eval); also keeps <out>_best.pt
+eval_every: 10               # epochs; null = never
+eval_batch: 512
+eval_metrics: [eig_div, eig_j, j_bound, spce] # of eig_div, eig_j, j_bound, ba (flow ODE), spce
+eval_n_tau: 20               # flow times of eig_div, eig_j, j_bound (midpoint grid on [0, 1])
+eval_spce_L: 100000          # contrastive samples of spce; null iff spce is not evaluated
+eval_csv: checkpoints/logs/lf_policy_div_eval.csv
 seed: 42
+# run
+device: cuda

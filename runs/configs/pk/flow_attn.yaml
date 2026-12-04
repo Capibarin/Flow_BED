@@ -1,0 +1,33 @@
+# Pharmacokinetic model of iDAD (flow_bed.simulators.pharmacokinetic): posterior flow with an attention history
+# encoder on random sampling times, the prior first. Same architecture and schedule as runs/configs/lf/flow_attn.yaml.
+#   python runs/scripts/training/train_flow.py --config runs/configs/pk/flow_attn.yaml
+out: checkpoints/pk_flow_attn.pt
+init_prior: null             # flow checkpoint whose frozen prior to use; null = train the prior first
+prior_epochs: 50
+hidden_dims: [512, 512, 512]  # prior network
+# encoder + guidance
+epochs: 400
+steps_per_epoch: 1000
+batch: 256
+lr: 1.0e-3
+Q: 10                        # iDAD: T = 5 (main text) and T = 10
+q_min: 1
+normalize_y: true
+param: h
+guidance_hidden_dims: [512, 512, 512, 512]
+encoder: attention
+enc_hidden_dims: [256, 256]
+embed_dim: 64
+attn_layers: 4
+attn_heads: 4
+attn_ff_dim: 256
+activation: silu
+ckpt_every: 50
+seed: 1
+# run
+simulator: pharmacokinetic
+prior_only: false
+init_flow: null
+device: cuda
+sim_device: cuda
+normalization_samples: 1000000

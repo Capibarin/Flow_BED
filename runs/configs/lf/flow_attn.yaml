@@ -1,10 +1,11 @@
 # Posterior flow with an attention history encoder: the prior (50 x 1000 steps), then encoder + guidance on random
 # designs (400 x 1000 steps), both one-cycle with max lr 1e-3.
-#   from scratch:          runs/scripts/training/train_lf_flow.py --config runs/configs/lf/flow_attn.yaml --out ...
-#   with a trained prior:  ... --init-prior <flow checkpoint>
-#                          (its prior is frozen, prior_epochs and hidden_dims unused)
-# With --init-prior checkpoints/train_curve_anneal_silu/ckpts/prior_silu.pt (these prior settings, seed 42) this is
+#   python runs/scripts/training/train_flow.py --config runs/configs/lf/flow_attn.yaml
+# With init_prior set, the prior of that flow checkpoint is used frozen (prior_epochs and hidden_dims unused). With
+# init_prior: checkpoints/train_curve_anneal_silu/ckpts/prior_silu.pt (these prior settings, seed 42) this is
 # checkpoints/train_curve_anneal_silu/ckpts/s1_400k_attn.pt.
+out: checkpoints/lf_flow_attn.pt
+init_prior: null             # flow checkpoint whose frozen prior to use; null = train the prior first
 # outcome model y ~ N(log(b + sum_k a / (m + |xi - theta_k|^2)), sigma^2); the policy scripts take it from the flow
 sigma: 0.5
 m: 1.0e-4
@@ -29,3 +30,10 @@ attn_ff_dim: 256
 activation: silu
 ckpt_every: 50
 seed: 1
+# run
+simulator: location_finding
+prior_only: false
+init_flow: null
+device: cuda
+sim_device: cuda
+normalization_samples: 1000000

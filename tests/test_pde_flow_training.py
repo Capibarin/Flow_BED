@@ -8,14 +8,14 @@ import pytest
 import torch
 import yaml
 
-from flow_bed.lf.builders import (
+from flow_bed.models import PosteriorSampler
+from flow_bed.pipeline.builders import (
     build_flow,
     build_posterior_sampler,
     build_sim,
     validate_prior_config,
 )
-from flow_bed.lf.training import estimate_y_normalization, sample_training_joint
-from flow_bed.models import PosteriorSampler
+from flow_bed.pipeline.training import estimate_y_normalization, sample_training_joint
 from flow_bed.simulators import InversePDE
 from flow_bed.simulators.location_finding import LocationFinding
 
@@ -29,7 +29,7 @@ def sim():
 
 @pytest.fixture(scope="module")
 def flow_main():
-    return runpy.run_path(str(ROOT / "runs/scripts/training/train_lf_flow.py"))["main"]
+    return runpy.run_path(str(ROOT / "runs/scripts/training/train_flow.py"))["main"]
 
 
 @pytest.fixture
@@ -55,10 +55,20 @@ def config(tmp_path):
         attn_ff_dim=16,
         q_min=6,
         ckpt_every=1,
+        device="cpu",
     )
     path = tmp_path / "flow.yaml"
     path.write_text(yaml.safe_dump(cfg))
     return path
+
+
+def run_flow(flow_main, config, **changes):
+    """Run train_flow.py on ``config`` with some keys changed (written to a new YAML file)."""
+    settings = yaml.safe_load(Path(config).read_text())
+    settings.update({key: str(value) if isinstance(value, Path) else value for key, value in changes.items()})
+    path = Path(config).with_name(f"run_{Path(changes.get('out', 'config')).stem}.yaml")
+    path.write_text(yaml.safe_dump(settings))
+    flow_main(["--config", str(path)])
 
 
 def test_simulator_selection_keeps_legacy_location_finding(sim):
@@ -123,7 +133,7 @@ def test_frozen_pde_prior_can_be_reused_for_other_transport_settings():
 
 def test_pde_flow_trains_saves_reloads_and_samples(flow_main, config, tmp_path):
     checkpoint = tmp_path / "flow.pt"
-    flow_main(["--config", str(config), "--out", str(checkpoint), "--device", "cpu"])
+    run_flow(flow_main, config, out=checkpoint)
     saved = torch.load(checkpoint, map_location="cpu")
     cfg = saved["config"]
     assert cfg["simulator"] == "inverse_pde" and cfg["theta_dim"] == 54
@@ -145,11 +155,10 @@ def test_pde_flow_trains_saves_reloads_and_samples(flow_main, config, tmp_path):
 
 def test_pde_prior_only_then_frozen_prior_training(flow_main, config, tmp_path):
     prior_path, posterior_path = tmp_path / "prior.pt", tmp_path / "posterior.pt"
-    common = ["--config", str(config), "--device", "cpu"]
-    flow_main([*common, "--prior-only", "--out", str(prior_path)])
+    run_flow(flow_main, config, prior_only=True, out=prior_path)
     prior_checkpoint = torch.load(prior_path, map_location="cpu")
     assert "guidance" not in prior_checkpoint and "y_loc" not in prior_checkpoint["config"]
-    flow_main([*common, "--init-prior", str(prior_path), "--out", str(posterior_path)])
+    run_flow(flow_main, config, init_prior=prior_path, out=posterior_path)
     posterior_checkpoint = torch.load(posterior_path, map_location="cpu")
     for key, value in prior_checkpoint["prior"].items():
         assert torch.equal(value, posterior_checkpoint["prior"][key])
@@ -157,14 +166,14 @@ def test_pde_prior_only_then_frozen_prior_training(flow_main, config, tmp_path):
 
 def test_restart_preserves_flow_weights_and_observation_normalization(flow_main, config, tmp_path, monkeypatch):
     original, restarted = tmp_path / "original.pt", tmp_path / "restarted.pt"
-    flow_main(["--config", str(config), "--out", str(original), "--device", "cpu"])
+    run_flow(flow_main, config, out=original)
     previous = torch.load(original, map_location="cpu")
     settings = yaml.safe_load(config.read_text())
     settings.update(init_flow=str(original), batch=4)
     config.write_text(yaml.safe_dump(settings))
     stages = []
     monkeypatch.setitem(flow_main.__globals__, "train", lambda name, *args: stages.append(name))
-    flow_main(["--config", str(config), "--out", str(restarted), "--device", "cpu"])
+    run_flow(flow_main, config, out=restarted)
     current = torch.load(restarted, map_location="cpu")
     assert stages == ["guidance"]
     for key, value in previous["guidance"].items():
@@ -176,29 +185,12 @@ def test_restart_preserves_flow_weights_and_observation_normalization(flow_main,
 
 def test_original_location_finding_training_still_runs(flow_main, tmp_path):
     output = tmp_path / "lf.pt"
-    flow_main(
-        [
-            "--epochs",
-            "1",
-            "--steps-per-epoch",
-            "2",
-            "--batch",
-            "2",
-            "--hidden-dims",
-            "8",
-            "--enc-hidden-dims",
-            "8",
-            "--embed-dim",
-            "8",
-            "--Q",
-            "2",
-            "--q-min",
-            "1",
-            "--out",
-            str(output),
-            "--device",
-            "cpu",
-        ]
+    config = tmp_path / "lf.yaml"
+    config.write_text((ROOT / "runs/configs/lf/flow_attn.yaml").read_text())
+    run_flow(
+        flow_main, config, out=output, epochs=1, prior_epochs=None, steps_per_epoch=2, batch=2,
+        hidden_dims=[8], guidance_hidden_dims=None, encoder="deepsets", enc_hidden_dims=[8], embed_dim=8,
+        Q=2, q_min=1, ckpt_every=None, device="cpu", sim_device="cpu",
     )
     saved = torch.load(output, map_location="cpu")
     assert saved["config"]["simulator"] == "location_finding"
@@ -215,7 +207,7 @@ def test_latent_flow_trains_reloads_decodes_and_reuses_representation(flow_main,
     )
     config.write_text(yaml.safe_dump(settings))
     output = tmp_path / "latent.pt"
-    flow_main(["--config", str(config), "--out", str(output), "--device", "cpu"])
+    run_flow(flow_main, config, out=output)
     saved = torch.load(output, map_location="cpu")
     assert saved["config"]["theta_dim"] == 54 and saved["config"]["flow_dim"] == 4
     assert "autoencoder" in saved and saved["autoencoder"]["latent_scale"].min() > 0
@@ -232,16 +224,15 @@ def test_latent_flow_trains_reloads_decodes_and_reuses_representation(flow_main,
     assert latent.shape == (2, 3, 4) and logq.shape == (2, 3) and logq.isfinite().all()
     # Loading a frozen latent prior must restore the identical encoder and normalization.
     reused = tmp_path / "reused.pt"
-    flow_main(["--config", str(config), "--init-prior", str(output.with_suffix(".prior.pt")),
-               "--out", str(reused), "--device", "cpu"])
+    run_flow(flow_main, config, init_prior=output.with_suffix(".prior.pt"), out=reused)
     reused = torch.load(reused, map_location="cpu")
     for name, value in saved["autoencoder"].items():
         assert torch.equal(value, reused["autoencoder"][name])
 
 
 def test_autoencoder_standardization_preserves_decoding_and_consistent_mass_loss(sim):
-    from flow_bed.lf.latent import field_mse, mass_tensor
     from flow_bed.models import FieldAutoencoder
+    from flow_bed.pipeline.latent import field_mse, mass_tensor
 
     encoder = FieldAutoencoder(sim.dim, 4, [16, 8])
     fields = sim.sample_prior(5)

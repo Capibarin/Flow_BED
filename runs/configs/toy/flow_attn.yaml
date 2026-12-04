@@ -1,0 +1,36 @@
+# Linear-Gaussian toy (flow_bed.simulators.linear_gaussian, analytic posterior and EIG): learned prior, then attention
+# encoder + guidance on random unit-norm designs. Smaller than runs/configs/lf/flow_attn.yaml (10 + 40 epochs).
+# A test bed for the policy utilities and evaluation metrics against the exact EIG (true_eig).
+#   python runs/scripts/training/train_flow.py --config runs/configs/toy/flow_attn.yaml
+out: checkpoints/toy_flow_attn.pt
+init_prior: null             # flow checkpoint whose frozen prior to use; null = train the prior first
+prior_epochs: 10
+hidden_dims: [256, 256, 256]  # prior network
+# encoder + guidance
+epochs: 40
+steps_per_epoch: 1000
+batch: 256
+lr: 1.0e-3
+Q: 10
+q_min: 1
+normalize_y: false
+param: h
+guidance_hidden_dims: [256, 256, 256, 256]
+encoder: attention
+enc_hidden_dims: [128, 128]
+embed_dim: 64
+attn_layers: 2
+attn_heads: 4
+attn_ff_dim: 256
+activation: silu
+ckpt_every: 10
+seed: 1
+# run
+simulator: linear_gaussian
+dim: 2                       # theta and design dimension
+noise: 0.5                   # observation noise std
+prior_only: false
+init_flow: null
+device: cuda
+sim_device: cuda
+normalization_samples: 1000000

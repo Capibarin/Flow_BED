@@ -1,0 +1,11 @@
+# Covariance-volume analogue of the paper's 5-field / 200-random-design comparison.
+policy_checkpoint: checkpoints/runs/pde_policy_trial_20261117_134531/policy_best.pt
+held_out_fields: checkpoints/runs/pde_policy_trial_20261117_134531/evaluation/comparison.npz
+fields: 5
+random_designs: 200
+posterior_samples: 1024
+sample_count_check: 512
+ode_steps: 64
+histories_per_batch: 16
+seed: 20261117
+out: checkpoints/runs/pde_policy_trial_20261117_134531/covariance_design_comparison

@@ -7,7 +7,7 @@ import time
 import numpy as np
 import torch
 
-from flow_bed.lf.training import train
+from flow_bed.pipeline.training import train
 
 LATENT_KEYS = ("latent_dim", "autoencoder")
 

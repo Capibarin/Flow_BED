@@ -1,0 +1,43 @@
+# Decoupled policy for the SIR model on its frozen flow (runs/configs/sir/flow_attn.yaml): divergence
+# utility (Hutchinson) on the final history of Q = 5 experiments, as in runs/configs/lf/policy_div.yaml.
+#   python runs/scripts/training/train_lf_policy.py --config runs/configs/sir/policy_div.yaml
+flow_ckpt: checkpoints/sir_flow_attn.pt
+out: checkpoints/sir_policy_div.pt
+log_csv: checkpoints/logs/sir_policy_div.csv
+utility: divergence          # divergence | density | j_loss | j_bound
+divergence: hutchinson
+prior_field: learned         # j_bound only: learned | gaussian (analytic, theta ~ N(0, I))
+# how the policy is trained
+detach_policy_input: false   # no gradient through the history the policy sees
+own_encoder: false           # policy has its own history encoder instead of the flow's
+policy_enc_hidden_dims: null # own_encoder only (default: as the flow's encoder)
+n_tau: 10                    # divergence and J: flow times per training step (each on the whole batch)
+tau_max: 1.0
+tau_anneal_frac: 0.0
+tau_coarse: null             # [A, B]: mix tau ~ Beta(A, B) into U[0, 1] (curriculum, see tau_mix)
+tau_mix: [0.1, 0.8]          # tau_coarse: coarse only for the first 10%, annealed to uniform over 80%
+Q: 5                         # iDAD: T = 5
+q_min: 2
+epochs: 400
+steps_per_epoch: 781
+batch: 256
+lr: 1.0e-4
+policy_hidden_dims: [128, 128, 128, 128]
+activation: silu
+design_bound: 1.0            # policy output in (-1, 1): the fraction of the remaining time to wait (increasing times)
+bound_type: coord
+# density utility only
+solver: dopri5
+tol: 1.0e-3
+n_steps: 20
+ckpt_every: 10
+# periodic evaluation on fixed validation rollouts (flow_bed.pipeline.policy_eval); also keeps <out>_best.pt
+eval_every: 10               # epochs; null = never
+eval_batch: 512
+eval_metrics: [eig_div, eig_j, j_bound]    # of eig_div, eig_j, j_bound, ba (flow ODE), spce
+eval_n_tau: 20               # flow times of eig_div, eig_j, j_bound (midpoint grid on [0, 1])
+eval_spce_L: null            # contrastive samples of spce; null iff spce is not evaluated (SIR has no likelihood)
+eval_csv: checkpoints/logs/sir_policy_div_eval.csv
+seed: 42
+# run
+device: cuda

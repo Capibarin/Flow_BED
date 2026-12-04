@@ -7,20 +7,24 @@
 #SBATCH --output=logs/%x_%j.out
 # Location finding: prior -> encoder + guidance -> policy. Submit from the repository root (mkdir -p logs first):
 #   sbatch runs/sbatches/lf_pipeline.sbatch
-#   RUN=sigma1 FLOW_ARGS="--sigma 1.0" POLICY=detach POLICY_ARGS="--detach-policy-input" \
+#   RUN=sigma1 FLOW_SET="{sigma: 1.0}" POLICY=detach POLICY_SET="{detach_policy_input: true}" \
 #       sbatch runs/sbatches/lf_pipeline.sbatch
 set -e
 
 RUN=${RUN:-lf_attn}            # checkpoints go to checkpoints/runs/$RUN
-FLOW_ARGS=${FLOW_ARGS:-}       # extra arguments of the guidance stage, e.g. --sigma 1.0 --m 1e-3
+FLOW_SET=${FLOW_SET:-}         # changed keys of flow_attn.yaml (YAML mapping), e.g. "{sigma: 1.0, m: 1.0e-3}"
 POLICY=${POLICY:-policy}       # name of the policy checkpoint
-POLICY_ARGS=${POLICY_ARGS:-}   # extra arguments of the policy, e.g. --detach-policy-input --seed 43
+POLICY_SET=${POLICY_SET:-}     # changed keys of policy_div.yaml, e.g. "{detach_policy_input: true, seed: 43}"
 
 OUT=checkpoints/runs/$RUN
 mkdir -p $OUT
 
-python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/prior.yaml --out $OUT/prior.pt
-python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/flow_attn.yaml --init-prior $OUT/prior.pt \
-    $FLOW_ARGS --out $OUT/guidance.pt
-python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml --flow-ckpt $OUT/guidance.pt \
-    $POLICY_ARGS --out $OUT/$POLICY.pt --log-csv $OUT/$POLICY.csv
+# each stage's config is written to $OUT next to its checkpoint
+python runs/sbatches/make_config.py runs/configs/lf/prior.yaml $OUT/prior.yaml "{out: $OUT/prior.pt}"
+python runs/scripts/training/train_flow.py --config $OUT/prior.yaml
+python runs/sbatches/make_config.py runs/configs/lf/flow_attn.yaml $OUT/guidance.yaml \
+    "{init_prior: $OUT/prior.pt, out: $OUT/guidance.pt}" "$FLOW_SET"
+python runs/scripts/training/train_flow.py --config $OUT/guidance.yaml
+python runs/sbatches/make_config.py runs/configs/lf/policy_div.yaml $OUT/$POLICY.yaml \
+    "{flow_ckpt: $OUT/guidance.pt, out: $OUT/$POLICY.pt, log_csv: $OUT/$POLICY.csv}" "$POLICY_SET"
+python runs/scripts/training/train_lf_policy.py --config $OUT/$POLICY.yaml

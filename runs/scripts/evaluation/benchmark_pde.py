@@ -10,8 +10,8 @@ from pathlib import Path
 import torch
 import yaml
 
-from flow_bed.lf.builders import build_autoencoder, build_flow, build_sim
-from flow_bed.lf.training import sample_training_joint
+from flow_bed.pipeline.builders import build_autoencoder, build_flow, build_sim
+from flow_bed.pipeline.training import sample_training_joint
 
 
 def main():

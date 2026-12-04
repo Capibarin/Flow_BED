@@ -13,9 +13,12 @@ from flow_bed.models.flow_matching import LEGACY_ACTIVATION
 from flow_bed.models.history_encoder import HistoryEncoder, SelfAttentionHistoryEncoder
 from flow_bed.models.policy import Policy
 from flow_bed.simulators.inverse_pde import InversePDE
+from flow_bed.simulators.linear_gaussian import LinearGaussian
 from flow_bed.simulators.location_finding import LocationFinding
+from flow_bed.simulators.pharmacokinetic import Pharmacokinetic
+from flow_bed.simulators.sir import SIR
 
-Simulator = LocationFinding | InversePDE
+Simulator = LocationFinding | InversePDE | Pharmacokinetic | SIR | LinearGaussian
 OUTCOME_KEYS = ("sigma", "m")
 PDE_KEYS = (
     "mesh",
@@ -32,6 +35,7 @@ PDE_KEYS = (
     "solver_backend",
     "operator_cache",
 )
+SIR_KEYS = {"n_paths": "n_paths", "sde_dt": "sde_dt", "save_dt": "save_dt", "path_seed": "seed"}  # config -> SIR
 ENCODER_KEYS = (
     "encoder",
     "enc_hidden_dims",
@@ -50,7 +54,13 @@ def build_sim(cfg: dict) -> Simulator:
         return LocationFinding(**{k: cfg[k] for k in OUTCOME_KEYS if cfg.get(k) is not None})
     if name == "inverse_pde":
         return InversePDE(**{k: cfg[k] for k in PDE_KEYS if cfg.get(k) is not None})
-    raise ValueError(f"Unknown simulator {name!r}; choose 'location_finding' or 'inverse_pde'")
+    if name == "pharmacokinetic":
+        return Pharmacokinetic()
+    if name == "linear_gaussian":
+        return LinearGaussian(cfg["dim"], cfg["noise"])
+    if name == "sir":
+        return SIR(**{arg: cfg[k] for k, arg in SIR_KEYS.items() if cfg.get(k) is not None})
+    raise ValueError(f"Unknown simulator {name!r}; choose 'location_finding', 'inverse_pde', 'pharmacokinetic', 'sir' or 'linear_gaussian'")
 
 
 def validate_prior_config(cfg: dict, prior_cfg: dict) -> None:
@@ -106,6 +116,15 @@ def build_encoder(cfg: dict, sim: Simulator) -> HistoryEncoder | SelfAttentionHi
     )
 
 
+GUIDANCE_LOSS = "residual"  # recorded as cfg["guidance_loss"] in the checkpoints of every script that trains a guidance
+
+
+def guidance_prior_form(cfg: dict) -> str:
+    """The prior field a checkpoint's guidance is relative to: "velocity" for the residual loss, "score" for
+    checkpoints trained with the former score loss (no "guidance_loss" in their config)."""
+    return "velocity" if str(cfg.get("guidance_loss", "score")).startswith("residual") else "score"
+
+
 def build_guidance(cfg: dict, sim: Simulator, prior: PriorFlowModel) -> LikelihoodGuidanceModel:
     """History encoder + guidance from a config dict (the parsed arguments). Freezes ``prior``."""
     hidden_dims = cfg.get("guidance_hidden_dims") or cfg["hidden_dims"]
@@ -115,11 +134,12 @@ def build_guidance(cfg: dict, sim: Simulator, prior: PriorFlowModel) -> Likeliho
         hidden_dims=hidden_dims,
         parametrization=cfg.get("param", "w"),
         activation=cfg.get("activation", LEGACY_ACTIVATION),
+        prior_form=guidance_prior_form(cfg),
     )
 
 
 def build_flow(cfg: dict, sim: Simulator) -> tuple[PriorFlowModel, LikelihoodGuidanceModel]:
-    """Prior flow and guidance, e.g. to load a checkpoint of train_lf_flow.py."""
+    """Prior flow and guidance, e.g. to load a checkpoint of train_flow.py."""
     if cfg.get("theta_dim", sim.dim) != sim.dim:
         raise ValueError("The simulator's mesh/parameter dimension differs from the checkpoint")
     prior = PriorFlowModel(

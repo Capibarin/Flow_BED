@@ -1,34 +1,24 @@
 """Train the prior flow and the likelihood-guidance model on the toy linear-Gaussian problem.
 
-    python runs/scripts/training/train_toy.py --steps 3000 --out checkpoints/toy.pt
+All settings come from the YAML file given by --config (required, the only argument); every field of
+ToyConfig in flow_bed.schemas must be in it, and unknown keys are errors (see flow_bed.config).
+
+    python runs/scripts/training/train_toy.py --config runs/configs/toy/toy.yaml
 """
 
 from __future__ import annotations
 
-import argparse
-from pathlib import Path
-
 import torch
 
+from flow_bed.config import parse_config
 from flow_bed.models import LikelihoodGuidanceModel, PriorFlowModel
 from flow_bed.models.history_encoder import HistoryEncoder
+from flow_bed.schemas import ToyConfig
 from flow_bed.simulators import LinearGaussian
 
 
-def main() -> None:
-    p = argparse.ArgumentParser()
-    p.add_argument("--dim", type=int, default=2)
-    p.add_argument("--noise", type=float, default=0.5)
-    p.add_argument("--max-obs", type=int, default=4, help="train with 1..max-obs observations per batch")
-    p.add_argument("--steps", type=int, default=3000)
-    p.add_argument("--batch", type=int, default=512)
-    p.add_argument("--lr", type=float, default=1e-3)
-    p.add_argument("--hidden-dims", type=int, nargs="+", default=[128, 128, 128])
-    p.add_argument("--out", type=Path, default=Path("checkpoints/toy.pt"))
-    p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--activation", choices=["silu", "selu"], default="silu", help="activation of all MLPs")
-    args = p.parse_args()
+def main(argv: list[str] | None = None) -> None:
+    args = parse_config(ToyConfig, argv, description=__doc__.split("\n")[0])
 
     torch.manual_seed(args.seed)
     dev = torch.device(args.device)

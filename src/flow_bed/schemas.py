@@ -1,0 +1,213 @@
+"""Settings of the training scripts, one pydantic model per script (loaded by ``flow_bed.config``).
+
+No field has a default: every setting must be in the script's YAML config (``runs/configs``). ``X | None`` fields
+may be ``null``; the comment says what null means.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
+
+from flow_bed.config import ScriptConfig
+
+Activation = Literal["silu", "selu"]
+Encoder = Literal["deepsets", "attention"]
+BoundType = Literal["radial", "coord"]  # radial: |eps| < s; coord: each coordinate in (-s, s)
+EvalMetric = Literal["eig_div", "eig_j", "j_bound", "ba", "spce", "true_eig"]  # flow_bed.pipeline.policy_eval.METRICS
+PolicyTerm = Literal["sum", "final", "final_random"]
+
+
+class FlowConfig(ScriptConfig):
+    """runs/scripts/training/train_flow.py: prior flow, then history encoder + guidance on random designs."""
+
+    out: Path
+    Q: int  # maximum scalar observations
+    q_min: int
+    epochs: int
+    prior_epochs: int | None  # epochs for the prior; null = epochs
+    normalize_y: bool  # standardise y in the history encoder
+    normalization_samples: int  # samples for the y standardisation
+    param: Literal["w", "h"]  # guidance output parametrisation
+    steps_per_epoch: int
+    batch: int
+    lr: float
+    hidden_dims: list[int]  # prior network
+    guidance_hidden_dims: list[int] | None  # null = hidden_dims
+    encoder: Encoder
+    enc_hidden_dims: list[int]
+    embed_dim: int
+    attn_layers: int
+    attn_heads: int
+    attn_ff_dim: int | None  # feed-forward width of the attention layers; null = 2 x embed_dim
+    activation: Activation  # activation of all MLPs
+    init_prior: Path | None  # use the frozen prior of this checkpoint instead of training one; or null
+    init_flow: str | None  # continue from this flow checkpoint (prior, guidance, autoencoder); or null
+    prior_only: bool  # train and save the prior alone
+    ckpt_every: int | None  # also save the model to out every this many epochs of the guidance's training
+    device: str
+    sim_device: str  # device of the simulator
+    seed: int
+
+
+class LocationFindingFlowConfig(FlowConfig):
+    """train_flow.py on location finding: y ~ N(log(b + sum_k a / (m + |xi - theta_k|^2)), sigma^2)."""
+
+    simulator: Literal["location_finding"]
+    sigma: float  # observation noise std of y
+    m: float  # offset in a / (m + |xi - theta_k|^2)
+
+
+class InversePDEFlowConfig(FlowConfig):
+    """train_flow.py on the inverse PDE (flow_bed.simulators.inverse_pde.InversePDE)."""
+
+    simulator: Literal["inverse_pde"]
+    mesh: Literal["structured", "paper"]
+    mesh_resolution: int  # used only by the structured mesh
+    dt: float
+    diffusivity: float
+    reynolds: float
+    flow_direction: int
+    prior_mean: float
+    gamma: float
+    delta: float
+    noise_fraction: float
+    stabilization: bool
+    solver_backend: Literal["sparse", "dense"]
+    operator_cache: str  # directory of the dense propagators
+    latent_dim: int | None  # flow on a learned latent representation of this size; null = on the full field
+    autoencoder: dict[str, Any] | None  # autoencoder settings (flow_bed.pipeline.latent); null = none
+
+
+class PharmacokineticFlowConfig(FlowConfig):
+    """train_flow.py on the iDAD pharmacokinetic model (flow_bed.simulators.pharmacokinetic; constants as in iDAD)."""
+
+    simulator: Literal["pharmacokinetic"]
+
+
+class SIRFlowConfig(FlowConfig):
+    """train_flow.py on the iDAD stochastic SIR model (flow_bed.simulators.sir; constants as in iDAD)."""
+
+    simulator: Literal["sir"]
+    n_paths: int  # pre-simulated (theta, path) pairs; the prior is their empirical distribution
+    sde_dt: float  # Euler-Maruyama step (iDAD: 0.01)
+    save_dt: float  # spacing of the stored path, a multiple of sde_dt; y is interpolated in between
+    path_seed: int  # seed of the path bank (the same bank for flow and policy training)
+
+
+class LinearGaussianFlowConfig(FlowConfig):
+    """train_flow.py on the linear-Gaussian toy (flow_bed.simulators.linear_gaussian; analytic posterior and EIG)."""
+
+    simulator: Literal["linear_gaussian"]
+    dim: int  # dimension of theta and of the designs
+    noise: float  # observation noise std
+
+
+# train_flow.py: the settings model is chosen by the config's ``simulator``
+FlowSettings = Annotated[
+    LocationFindingFlowConfig
+    | InversePDEFlowConfig
+    | PharmacokineticFlowConfig
+    | SIRFlowConfig
+    | LinearGaussianFlowConfig,
+    Field(discriminator="simulator"),
+]
+
+
+class PolicyConfig(ScriptConfig):
+    """runs/scripts/training/train_lf_policy.py: the design policy on a frozen flow."""
+
+    flow_ckpt: Path  # frozen flow from train_flow.py
+    out: Path
+    log_csv: Path | None  # one row per training step (for convergence plots); null = none
+    utility: Literal["divergence", "density", "j_loss", "j_bound"]
+    divergence: Literal["exact", "hutchinson"]  # divergence and density utilities
+    prior_field: Literal["learned", "gaussian"]  # j_bound: prior score from the prior network, or analytic for N(0, I)
+    detach_policy_input: bool  # no gradient through the history the policy sees
+    own_encoder: bool  # the policy has its own history encoder instead of the flow's
+    policy_enc_hidden_dims: list[int] | None  # own_encoder only; null = as the flow's encoder
+    n_tau: int  # divergence and J utilities: flow times per training step, each on the whole batch; the loss is their mean
+    tau_max: float
+    tau_anneal_frac: float
+    tau_coarse: list[float] | None  # [A, B]: mix tau ~ Beta(A, B) into U[0, 1]; or null
+    tau_mix: list[float]  # [W, N]: tau_coarse schedule
+    Q: int  # number of experiments per rollout
+    q_min: int  # rollout length at the start of the warm-up ramp to Q
+    epochs: int
+    steps_per_epoch: int
+    batch: int
+    lr: float
+    policy_hidden_dims: list[int]
+    activation: Activation
+    design_bound: float | None  # bound s on the designs; null = unbounded (see flow_bed.models.policy)
+    bound_type: BoundType
+    solver: str  # density utility: ODE solver
+    tol: float  # density utility: atol = rtol of adaptive solvers
+    n_steps: int  # density utility: steps of fixed-step solvers
+    ckpt_every: int  # also save the policy to out every this many epochs
+    eval_every: int | None  # evaluate on fixed validation rollouts every this many epochs (and before training);
+    # null = never (flow_bed.pipeline.policy_eval)
+    eval_batch: int  # validation rollouts
+    eval_metrics: list[EvalMetric]  # metrics of each evaluation (flow_bed.pipeline.policy_eval)
+    eval_n_tau: int  # flow times of eig_div, eig_j and j_bound (midpoint grid on [0, 1])
+    eval_spce_L: int | None  # contrastive samples of spce (needs a likelihood); null if spce is not evaluated
+    eval_csv: Path | None  # one row per evaluation; null = only printed
+    device: str
+    seed: int
+
+
+class JointConfig(ScriptConfig):
+    """runs/scripts/training/train_lf_joint.py: policy and posterior trained jointly."""
+
+    out: str  # prefix of <out>_flow.pt and <out>_policy.pt
+    log_csv: Path | None  # one row per joint training step; or null
+    init_flow: Path | None  # start from this trained flow (prior + guidance) instead of pre-training; or null
+    sigma: float | None  # observation noise std of y; null = init_flow's (without init_flow: 0.5)
+    m: float | None  # offset m in a / (m + |xi - theta_k|^2); null = init_flow's (without init_flow: 1e-4)
+    Q: int
+    q_min: int
+    pre_epochs: int
+    joint_epochs: int
+    steps_per_epoch: int
+    batch: int
+    lr_pre: float
+    lr_joint: float
+    hidden_dims: list[int]  # prior network
+    guidance_hidden_dims: list[int]
+    param: Literal["w", "h"]
+    enc_hidden_dims: list[int]
+    embed_dim: int
+    policy_hidden_dims: list[int]
+    no_detach_policy_input: bool  # let the policy loss backpropagate through the history to earlier designs
+    random_mix: float  # weight of the guidance's score loss on random designs during joint training (x q)
+    activation: Activation  # activation of all MLPs
+    encoder: Encoder
+    attn_layers: int
+    attn_heads: int
+    attn_ff_dim: int | None  # feed-forward width of the attention layers; or null
+    design_bound: float | None  # bound s on the designs; null = unbounded
+    bound_type: BoundType
+    objective: Literal["div", "path"]  # policy term: div = straight conditional path, path = prior-ODE path
+    path_steps: int  # RK4 steps of the prior ODE for objective: path
+    policy_term: PolicyTerm
+    ckpt_every: int
+    device: str
+    seed: int
+
+
+class ToyConfig(ScriptConfig):
+    """runs/scripts/training/train_toy.py: prior and guidance on the linear-Gaussian toy problem."""
+
+    out: Path
+    dim: int
+    noise: float
+    max_obs: int  # train with 1..max_obs observations per batch
+    steps: int
+    batch: int
+    lr: float
+    hidden_dims: list[int]
+    activation: Activation  # activation of all MLPs
+    device: str
+    seed: int

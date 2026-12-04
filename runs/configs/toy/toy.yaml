@@ -1,0 +1,14 @@
+# Toy linear-Gaussian problem: prior flow, then guidance on 1..max_obs observations (analytic posterior).
+#   python runs/scripts/training/train_toy.py --config runs/configs/toy/toy.yaml
+out: checkpoints/toy.pt
+dim: 2
+noise: 0.5
+max_obs: 4
+steps: 3000
+batch: 512
+lr: 1.0e-3
+hidden_dims: [128, 128, 128]
+activation: silu
+seed: 0
+# run
+device: cuda

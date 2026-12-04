@@ -23,9 +23,9 @@ import torch
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.lines import Line2D
 
-from flow_bed.lf.builders import build_flow, build_sim, load_policy
-from flow_bed.lf.rollouts import rollout_with_posteriors
 from flow_bed.models import PosteriorSampler
+from flow_bed.pipeline.builders import build_flow, build_sim, load_policy
+from flow_bed.pipeline.rollouts import rollout_with_posteriors
 
 FIG2_T = [1, 3, 5, 7, 10]
 FIG5_T = [1, 3, 5, 7, 10, 15, 20, 30]

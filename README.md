@@ -4,19 +4,18 @@ Flow matching with learned likelihood guidance for Bayesian experimental design.
 
 ```
 src/flow_bed/
-  config.py              YAML configs for the training scripts (--config)
+  config.py              YAML configs for the training scripts (--config, the only argument)
   models/                PriorFlowModel, LikelihoodGuidanceModel, history encoders, Policy, PosteriorSampler
   simulators/            linear_gaussian.py (toy problem with analytic posterior), location_finding.py
-  lf/                    location finding: builders.py (simulator, flow and policy from checkpoint configs),
-                         training.py, rollouts.py, true_posterior.py
+  pipeline/              builders.py (simulator, flow and policy from checkpoint configs), training.py, latent.py,
+                         policy_loss.py, pde_policy.py, rollouts.py, true_posterior.py
 runs/
   configs/lf/            prior.yaml, flow_attn.yaml (encoder + guidance), policy_div.yaml, joint_div.yaml
   sbatches/              lf_pipeline.sbatch: prior -> guidance -> policy on one GPU (SLURM)
   scripts/
-    training/            train_lf_flow.py, train_lf_policy.py, train_lf_joint.py, train_toy.py
+    training/            train_flow.py, train_lf_policy.py, train_lf_joint.py, train_toy.py
     evaluation/          eval_lf_spce.py, eval_lf_eig_per_step.py, eval_lf_posterior.py, eval_toy_nobs.py
-    analysis/            tau_rms.py (design-gradient RMS per flow time)
-    figures/             lf_rollout_figures.py, lf_true_posterior_figures.py, plot_rho.py, sample_toy.py
+    figures/             lf_rollout_figures.py, lf_true_posterior_figures.py, sample_toy.py
 tests/
 ```
 
@@ -26,7 +25,7 @@ tests/
 uv venv && source .venv/bin/activate      # or python -m venv .venv
 uv pip install -e .                       # or pip install -e .; ".[dev]" adds pytest and ruff
 pytest
-python runs/scripts/training/train_toy.py && python runs/scripts/figures/sample_toy.py
+python runs/scripts/training/train_toy.py --config runs/configs/toy/toy.yaml && python runs/scripts/figures/sample_toy.py
 ```
 
 `pip install -e .` installs everything the scripts need. Plain pip pulls the default CUDA build of torch; if the
@@ -54,33 +53,29 @@ using either the exact trace or a Hutchinson estimator.
 
 ## Location finding
 
-Three training scripts, each configured by a YAML file in `runs/configs/lf/` (`--config`; any argument given on the
-command line overrides the file, see `src/flow_bed/config.py`). The configs reproduce the current runs: the 400k-step
+Three training scripts, each configured by a YAML file in `runs/configs/lf/`. `--config` is required and is the only
+argument: the file holds every setting (paths included), the scripts have no defaults, and missing or unknown keys
+are errors. Each script's settings and their types are a pydantic model in `src/flow_bed/schemas.py`. For a variant, copy the config and change it. The configs reproduce the current runs: the 400k-step
 attention posterior, the decoupled divergence policy and the joint policy + posterior training.
 
 The outcome model `y ~ N(log(b + sum_k a / (m + |xi - theta_k|^2)), sigma^2)` is set when the flow is trained
-(`sigma`, `m` in `flow_attn.yaml`, or `--sigma`, `--m`) and stored in its checkpoint; the policy, evaluation and figure
+(`sigma`, `m` in `flow_attn.yaml`) and stored in its checkpoint; the policy, evaluation and figure
 scripts take it from the flow checkpoint. Checkpoints without these keys use the defaults (0.5, 1e-4). Scripts that
 can run on random designs alone (`eval_lf_spce.py`, `eval_lf_eig_per_step.py`, `lf_true_posterior_figures.py`)
 take `--sigma` and `--m` for that case; next to a flow, a value that differs from the flow's is an error.
 
 ```bash
 # 1) posterior flow on random designs, from scratch: prior (50 x 1000 steps), then encoder + guidance (400 x 1000 steps)
-python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/flow_attn.yaml --out checkpoints/lf_flow_attn.pt
-#    or with the frozen prior of an existing flow checkpoint (encoder + guidance only, ~3 h); with prior_silu.pt this
-#    reproduces checkpoints/train_curve_anneal_silu/ckpts/s1_400k_attn.pt
-python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/flow_attn.yaml \
-    --out checkpoints/lf_flow_attn.pt --init-prior checkpoints/train_curve_anneal_silu/ckpts/prior_silu.pt
+python runs/scripts/training/train_flow.py --config runs/configs/lf/flow_attn.yaml
+#    or with the frozen prior of an existing flow checkpoint (encoder + guidance only, ~3 h): set init_prior; with
+#    checkpoints/train_curve_anneal_silu/ckpts/prior_silu.pt this reproduces .../s1_400k_attn.pt
 
-# 2a) decoupled: policy on the frozen flow, 400 x 781 steps (~2 days)
-python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml \
-    --flow-ckpt checkpoints/lf_flow_attn.pt --policy-term final_random --out checkpoints/lf_policy_div_finalrandq.pt \
-    --log-csv checkpoints/logs/lf_policy_div_finalrandq.csv
+# 2a) decoupled: policy on the frozen flow (flow_ckpt), 400 x 781 steps (~2 days)
+python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml
 
-# 2b) or joint: policy and posterior (encoder + guidance) together, starting from the flow, 400 x 781 steps (~2 days)
-python runs/scripts/training/train_lf_joint.py --config runs/configs/lf/joint_div.yaml \
-    --init-flow checkpoints/lf_flow_attn.pt --policy-term final_random --out checkpoints/lf_joint_div_finalrandq \
-    --log-csv checkpoints/logs/lf_joint_div_finalrandq.csv
+# 2b) or joint: policy and posterior (encoder + guidance) together, starting from the flow (init_flow), 400 x 781
+#     steps (~2 days); writes <out>_flow.pt and <out>_policy.pt
+python runs/scripts/training/train_lf_joint.py --config runs/configs/lf/joint_div.yaml
 
 # 3) evaluation: sPCE (T = 30) and the Figure 5 rollouts (joint: the flow is <out>_flow.pt, the policy <out>_policy.pt)
 python runs/scripts/evaluation/eval_lf_spce.py --flow-ckpt checkpoints/lf_flow_attn.pt \
@@ -89,22 +84,24 @@ python runs/scripts/figures/lf_rollout_figures.py --flow-ckpt checkpoints/lf_flo
     --policy finalrandq=checkpoints/lf_policy_div_finalrandq.pt --out checkpoints/figures_v2
 ```
 
-`--init-prior` can point to any flow checkpoint (or a prior-only one with "config" and "prior"). Always pass `--out`:
-the configs do not set it, and the scripts' default paths may hold older checkpoints. `--ckpt-every n` saves the
-current model to `--out` every n epochs.
+`init_prior` can point to any flow checkpoint (or a prior-only one with "config" and "prior"). Check `out` before a
+run: it may hold an older checkpoint. `ckpt_every: n` saves the current model to `out` every n epochs.
 
-Policy variants are flags on top of `policy_div.yaml`: `--detach-policy-input` (no gradient through the history the
-policy sees), `--greedy` (each step's term trains only its own design), `--policy-term final_random`.
+The policy is trained on the final history of each rollout of Q experiments (-EIG of the whole rollout). Variant:
+`detach_policy_input: true` in `policy_div.yaml` (no gradient through the history the policy sees). `n_tau` sets how many flow
+times the divergence loss averages over per step (one rollout, scored at each).
 
 ### On a SLURM cluster
 
 `runs/sbatches/lf_pipeline.sbatch` trains the prior (`prior.yaml`), then encoder + guidance on it (`flow_attn.yaml`),
 then a policy (`policy_div.yaml`) into `checkpoints/runs/$RUN`; `runs/sbatches/lf_eval.sbatch` evaluates a policy
-(sPCE and Figures 2 and 5). Settings are environment variables, see the top of each file.
+(sPCE and Figures 2 and 5). Settings are environment variables, see the top of each file; `FLOW_SET` and
+`POLICY_SET` are YAML mappings of changed config keys. Each stage's config is written next to its checkpoint by
+`runs/sbatches/make_config.py` (base config + run paths + those changes), so every run keeps its exact settings.
 
 ```bash
 mkdir -p logs
-RUN=sigma1 FLOW_ARGS="--sigma 1.0" POLICY=detach POLICY_ARGS="--detach-policy-input" \
+RUN=sigma1 FLOW_SET="{sigma: 1.0}" POLICY=detach POLICY_SET="{detach_policy_input: true}" \
     sbatch runs/sbatches/lf_pipeline.sbatch
 RUN=sigma1 POLICY=detach sbatch --dependency=afterok:<training job id> runs/sbatches/lf_eval.sbatch
 ```
@@ -115,13 +112,4 @@ dependencies (prior -> a guidance per simulator -> its policies -> their evaluat
 
 ```bash
 bash runs/sbatches/lf_grid.sh
-```
-
-### Flow-time density of the policy gradient
-
-```bash
-# design-gradient RMS per flow time tau on the frozen flow (random and policy designs), then rho ∝ RMS
-python runs/scripts/analysis/tau_rms.py --flow-ckpt checkpoints/lf_flow_attn.pt \
-    --policy checkpoints/lf_policy_div_finalrandq.pt --out checkpoints/tau_rms.json
-python runs/scripts/figures/plot_rho.py --rms checkpoints/tau_rms.json --out checkpoints/figures_v2/tau_rho.png
 ```

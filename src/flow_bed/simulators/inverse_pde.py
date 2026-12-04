@@ -317,9 +317,14 @@ class InversePDE:
             states.append(_SparseSolve.apply(rhs, self._step_factor))
         return torch.stack(states, dim=1)
 
-    def observe(self, theta: Tensor, eps: Tensor) -> Tensor:
-        """Noise-free readings with piecewise linear space/time interpolation."""
+    def observe(self, theta: Tensor, eps: Tensor, *, states: Tensor | None = None) -> Tensor:
+        """Noise-free readings; optionally reuse ``solve(theta)`` across sensor stages."""
         self._check_theta(theta)
+        if states is not None and (
+            states.shape != (len(theta), len(self.times), self.dim)
+            or states.device != theta.device or states.dtype != theta.dtype
+        ):
+            raise ValueError("states must be solve(theta)'s full trajectory on the same device/dtype")
         if eps.ndim != 3 or eps.shape[0] != theta.shape[0] or eps.shape[-1] != self.eps_dim:
             raise ValueError("eps must have shape (B, n, 3) matching theta's batch")
         if eps.device != theta.device or eps.dtype != theta.dtype:
@@ -346,9 +351,10 @@ class InversePDE:
         scaled_time = eps[..., 2].reshape(-1) / self.dt
         lower = scaled_time.floor().long().clamp(max=len(self.times) - 2)
         fraction = scaled_time - lower
-        if self._dense is not None:
+        if states is None and self._dense is not None:
             return self._dense.observe(theta, eps, nodes, weights, lower, fraction)
-        states = self.solve(theta)
+        if states is None:
+            states = self.solve(theta)
         batch = torch.arange(len(theta), device=theta.device).repeat_interleave(eps.shape[1])
         left = (states[batch[:, None], lower[:, None], nodes] * weights).sum(-1)
         right = (states[batch[:, None], (lower + 1)[:, None], nodes] * weights).sum(-1)
@@ -376,9 +382,9 @@ class InversePDE:
             raise ValueError("sensor coordinates must lie outside the buildings") from exc
         return torch.as_tensor(cells, device=eps.device, dtype=torch.long)
 
-    def simulate(self, theta: Tensor, eps: Tensor, noise_reference=None) -> Tensor:
+    def simulate(self, theta: Tensor, eps: Tensor, noise_reference=None, *, states: Tensor | None = None) -> Tensor:
         """Reparameterized observations; see class docstring for noise calibration."""
-        mean = self.observe(theta, eps)
+        mean = self.observe(theta, eps, states=states)
         if self.noise_fraction == 0 or mean.numel() == 0:
             return mean
         if noise_reference is None:

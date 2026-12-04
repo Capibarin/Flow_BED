@@ -2,8 +2,8 @@
 design on the same history (true likelihood and true posterior only, so it does not depend on the posterior model).
 
 For each Figure 5 row (same true sources and rollouts as lf_rollout_figures.py) and each t, with samples of the true
-p(theta | h_{1:t-1}) (flow_bed.lf.true_posterior.true_posterior_samples; the prior for t = 1):
-  policy      EIG(xi_t | h_{1:t-1}) of the policy's design (nested MC, flow_bed.lf.true_posterior.one_step_eig)
+p(theta | h_{1:t-1}) (flow_bed.pipeline.true_posterior.true_posterior_samples; the prior for t = 1):
+  policy      EIG(xi_t | h_{1:t-1}) of the policy's design (nested MC, flow_bed.pipeline.true_posterior.one_step_eig)
   best        max over designs: coarse grid on [-3, 3]^2, Adam ascent (common random numbers) from the 8 best grid
               points and from xi_t, end points evaluated like xi_t
   ascent      the end point of the ascent started at xi_t (is a good design within reach of the policy's?)
@@ -28,9 +28,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from flow_bed.lf.builders import build_flow, load_policy, resolve_sim
-from flow_bed.lf.rollouts import fig5_examples, rollout
-from flow_bed.lf.true_posterior import one_step_eig, true_posterior_samples
+from flow_bed.pipeline.builders import build_flow, load_policy, resolve_sim
+from flow_bed.pipeline.rollouts import fig5_examples, rollout
+from flow_bed.pipeline.true_posterior import one_step_eig, true_posterior_samples
 
 # sample sizes: posterior samples, policy / end-point evaluation (outer, inner), grid (spacing, outer, inner),
 # ascent (outer, inner, iterations)

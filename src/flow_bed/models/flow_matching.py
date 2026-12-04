@@ -117,6 +117,12 @@ class LikelihoodGuidanceModel(nn.Module):
     (theta, eps, y) ~ p(theta) p(y | theta, eps) of shapes (B, d), (B, n, de), (B, n, dy).
 
     ``parametrization``: "w" - the network outputs w directly; "h" - it outputs h = g / t and w = c_t * h.
+
+    Training: regression of w onto the residual of the learned prior velocity, || r - w ||^2 with
+    r = u_t - v_prior(theta_t) (``residual_loss``; unweighted in t), minimised by w = E[r | theta_t, h], so v_prior + w
+    is the posterior field the sampler integrates. ``prior_form`` records which prior field w is relative to:
+    "velocity" (this loss) or "score" (checkpoints trained with the former score loss
+    || c_t s_prior + t w - (t u_t - theta_t) ||^2, i.e. w relative to the score form (theta_t + c_t s_prior) / t).
     """
 
     def __init__(
@@ -127,8 +133,12 @@ class LikelihoodGuidanceModel(nn.Module):
         time_embed_dim: int = 64,
         parametrization: str = "w",
         activation: str = "silu",
+        prior_form: str = "velocity",
     ):
         super().__init__()
+        if prior_form not in ("velocity", "score"):
+            raise ValueError(f"unknown prior_form {prior_form!r}")
+        self.prior_form = prior_form
         self.prior = prior.requires_grad_(False)
         self.encoder = encoder
         self.time_embed_dim = time_embed_dim
@@ -151,16 +161,20 @@ class LikelihoodGuidanceModel(nn.Module):
         c_t = self.prior.lambda_t(t_) ** 2 - self.prior.lambda_sp_t(t_) * t_
         return (c_t * out, out) if self.parametrization == "h" else (out, out / c_t)
 
+    def residual_loss(self, theta1: Tensor, theta0: Tensor, t: Tensor, history: Tensor) -> Tensor:
+        """|| r - w ||^2, r = u_t - v_prior(theta_t), at theta_t = t theta1 + lambda_t theta0 for flow times t (B,) and
+        encoded histories (B, out_dim)."""
+        t_ = t[:, None]
+        lam, lam_sp = self.prior.lambda_t(t_), self.prior.lambda_sp_t(t_)
+        theta_t = t_ * theta1 + lam * theta0
+        u_t = theta1 + lam_sp / lam * theta0
+        with torch.no_grad():
+            v_prior, _ = self.prior(theta_t, t)
+        return F.mse_loss(self(theta_t, t, history), u_t - v_prior)
+
     def shared_step(self, batch: tuple[Tensor, Tensor, Tensor]) -> Tensor:
+        """``residual_loss`` on joint samples (theta, eps, y), with t ~ U[0, 1] and theta0 ~ N(0, I)."""
         theta1, eps, y = batch
         theta0 = torch.randn_like(theta1)
-        t = torch.rand(theta1.shape[0], 1, device=theta1.device)
-        lam, lam_sp = self.prior.lambda_t(t), self.prior.lambda_sp_t(t)
-        theta_t = t * theta1 + lam * theta0
-        u_t = theta1 + lam_sp / lam * theta0
-        c_t = lam**2 - lam_sp * t
-
-        with torch.no_grad():
-            _, s_prior = self.prior(theta_t, t[:, 0])
-        w = self(theta_t, t[:, 0], self.encoder(y, eps))
-        return F.mse_loss(c_t * s_prior + t * w, t * u_t - theta_t)
+        t = torch.rand(theta1.shape[0], device=theta1.device)
+        return self.residual_loss(theta1, theta0, t, self.encoder(y, eps))

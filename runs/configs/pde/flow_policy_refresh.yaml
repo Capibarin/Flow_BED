@@ -1,0 +1,16 @@
+# Continue the latent posterior on fresh policy-generated and random histories.
+init_flow: checkpoints/runs/pde_latent64_20261109_000850/flow.pt
+policy_checkpoint: checkpoints/runs/pde_policy_full_20261117_150208/policy.pt
+out: checkpoints/pde_posterior_refresh/flow.pt
+device: cuda
+seed: 20261117
+epochs: 200
+steps_per_epoch: 100
+batch: 256
+lr: 1.0e-4
+policy_fraction: 0.5
+# Give the terminal posterior half of the updates; retain all shorter prefixes.
+full_history_fraction: 0.5
+validation_cases: 128
+validation_bridges: 4
+validate_every: 500
