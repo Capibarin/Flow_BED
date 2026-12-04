@@ -19,6 +19,7 @@ m: 0.0001
 init_prior: null
 init_flow: null
 ckpt_every: null
+save_epochs: null
 device: cuda
 sim_device: cuda
 normalization_samples: 1000000

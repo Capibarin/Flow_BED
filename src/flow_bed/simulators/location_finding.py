@@ -14,8 +14,10 @@ import math
 import torch
 from torch import Tensor
 
+from flow_bed.simulators.base import Simulator
 
-class LocationFinding:
+
+class LocationFinding(Simulator):
     def __init__(
         self, n_sources: int = 2, dx: int = 2, a: float = 1.0, b: float = 0.1, m: float = 1e-4, sigma: float = 0.5
     ):
@@ -47,8 +49,3 @@ class LocationFinding:
         """theta (B, K * dx), eps (B, n, dx) -> y (B, n, 1)."""
         log_mu = self.log_mu(theta, eps)
         return log_mu + self.sigma * torch.randn_like(log_mu)
-
-    def sample_joint(self, n: int, n_obs: int = 1, device=None) -> tuple[Tensor, Tensor, Tensor]:
-        theta = self.sample_prior(n, device)
-        eps = self.sample_design(n, n_obs, device)
-        return theta, eps, self.simulate(theta, eps)

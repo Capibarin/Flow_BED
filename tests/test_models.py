@@ -31,7 +31,7 @@ def test_prior_shapes_and_loss(models):
     theta = torch.randn(8, D)
     v, s = prior(theta, torch.rand(8))
     assert v.shape == s.shape == (8, D)
-    assert prior.shared_step(theta).ndim == 0
+    assert prior.loss(theta).ndim == 0
 
 
 def test_lambda_sp_is_lambda_times_derivative():
@@ -49,7 +49,7 @@ def test_guidance(models):
     perm = torch.randperm(4)
     w = g(theta, t, g.encoder(y, eps))
     assert torch.allclose(w, g(theta, t, g.encoder(y[:, perm], eps[:, perm])), atol=1e-5)  # order invariant
-    assert g.shared_step((theta, eps, y)).ndim == 0
+    assert g.loss((theta, eps, y)).ndim == 0
     assert all(not p.requires_grad for p in g.prior.parameters())
 
 

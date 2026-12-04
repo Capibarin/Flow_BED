@@ -12,13 +12,13 @@ from flow_bed.models import (
 from flow_bed.models.flow_matching import LEGACY_ACTIVATION
 from flow_bed.models.history_encoder import HistoryEncoder, SelfAttentionHistoryEncoder
 from flow_bed.models.policy import Policy
+from flow_bed.simulators.base import Simulator
 from flow_bed.simulators.inverse_pde import InversePDE
 from flow_bed.simulators.linear_gaussian import LinearGaussian
 from flow_bed.simulators.location_finding import LocationFinding
 from flow_bed.simulators.pharmacokinetic import Pharmacokinetic
 from flow_bed.simulators.sir import SIR
 
-Simulator = LocationFinding | InversePDE | Pharmacokinetic | SIR | LinearGaussian
 OUTCOME_KEYS = ("sigma", "m")
 PDE_KEYS = (
     "mesh",
@@ -177,7 +177,7 @@ def build_posterior_sampler(checkpoint: dict, sim: Simulator, **sampling):
 
 
 def load_policy(pk: dict, guidance: LikelihoodGuidanceModel, sim: LocationFinding) -> Policy:
-    """Policy from a checkpoint of train_lf_policy.py: on its own encoder if it has one, else on the guidance model's."""
+    """Policy from a checkpoint of train_policy.py: on its own encoder if it has one, else on the guidance model's."""
     if "encoder" in pk:
         encoder = build_encoder(pk["config"]["policy_encoder"], sim)
         encoder.load_state_dict(pk["encoder"])

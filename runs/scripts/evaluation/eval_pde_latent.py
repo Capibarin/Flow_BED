@@ -19,7 +19,6 @@ import matplotlib.tri as mtri
 from flow_bed.models import PosteriorSampler
 from flow_bed.pipeline.builders import build_posterior_sampler, build_sim
 from flow_bed.pipeline.latent import mass_tensor
-from flow_bed.pipeline.training import sample_training_joint
 
 
 @torch.no_grad()
@@ -46,7 +45,7 @@ def evaluate(checkpoint, out, cases=32, samples=128, steps=64, seed=20261109):
         return (difference * torch.sparse.mm(mass, difference.T).T).sum(-1) / area
 
     # Aligned and shuffled histories share the same fields, bridge times and noise.
-    fields, designs, outcomes = sample_training_joint(sim, 512, 57, "cuda")
+    fields, designs, outcomes = sim.training_joint(512, 57, "cuda")
     z = ae.encode(fields).repeat_interleave(4, 0)
     base = torch.randn_like(z)
     t = torch.rand(len(z), 1, device="cuda")
@@ -72,7 +71,7 @@ def evaluate(checkpoint, out, cases=32, samples=128, steps=64, seed=20261109):
         }
 
     # Independent fields; observations retain the exact full-field data generator.
-    truth, eps, y = sample_training_joint(sim, cases, 57, "cuda")
+    truth, eps, y = sim.training_joint(cases, 57, "cuda")
     exact_readings = sim.observe(truth, eps)
     history = guidance.encoder(y, eps)
     torch.cuda.manual_seed(seed + 1)

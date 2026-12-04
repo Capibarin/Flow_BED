@@ -16,7 +16,7 @@ from flow_bed.config import ScriptConfig
 Activation = Literal["silu", "selu"]
 Encoder = Literal["deepsets", "attention"]
 BoundType = Literal["radial", "coord"]  # radial: |eps| < s; coord: each coordinate in (-s, s)
-EvalMetric = Literal["eig_div", "eig_j", "j_bound", "ba", "spce", "true_eig"]  # flow_bed.pipeline.policy_eval.METRICS
+EvalMetric = Literal["eig_div", "eig_j", "j_bound", "ba", "spce", "snmc", "true_eig"]  # flow_bed.pipeline.policy_eval.METRICS
 PolicyTerm = Literal["sum", "final", "final_random"]
 
 
@@ -47,6 +47,7 @@ class FlowConfig(ScriptConfig):
     init_flow: str | None  # continue from this flow checkpoint (prior, guidance, autoencoder); or null
     prior_only: bool  # train and save the prior alone
     ckpt_every: int | None  # also save the model to out every this many epochs of the guidance's training
+    save_epochs: list[int] | None  # guidance epochs at which a copy is kept as <out stem>_epNNNN.pt; null = none
     device: str
     sim_device: str  # device of the simulator
     seed: int
@@ -117,12 +118,13 @@ FlowSettings = Annotated[
 
 
 class PolicyConfig(ScriptConfig):
-    """runs/scripts/training/train_lf_policy.py: the design policy on a frozen flow."""
+    """runs/scripts/training/train_policy.py: the design policy on a frozen flow."""
 
     flow_ckpt: Path  # frozen flow from train_flow.py
     out: Path
     log_csv: Path | None  # one row per training step (for convergence plots); null = none
-    utility: Literal["divergence", "density", "j_loss", "j_bound"]
+    utility: Literal["divergence", "density", "j_loss", "j_bound", "spce"]  # spce: true likelihood, no flow
+    spce_L: int | None  # spce utility: contrastive samples per rollout; null for the other utilities
     divergence: Literal["exact", "hutchinson"]  # divergence and density utilities
     prior_field: Literal["learned", "gaussian"]  # j_bound: prior score from the prior network, or analytic for N(0, I)
     detach_policy_input: bool  # no gradient through the history the policy sees
@@ -152,7 +154,7 @@ class PolicyConfig(ScriptConfig):
     eval_batch: int  # validation rollouts
     eval_metrics: list[EvalMetric]  # metrics of each evaluation (flow_bed.pipeline.policy_eval)
     eval_n_tau: int  # flow times of eig_div, eig_j and j_bound (midpoint grid on [0, 1])
-    eval_spce_L: int | None  # contrastive samples of spce (needs a likelihood); null if spce is not evaluated
+    eval_spce_L: int | None  # contrastive samples of spce and snmc (need a likelihood); null if neither is evaluated
     eval_csv: Path | None  # one row per evaluation; null = only printed
     device: str
     seed: int

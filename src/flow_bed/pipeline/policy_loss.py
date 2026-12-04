@@ -8,6 +8,8 @@ by the policy:
 - ``density_loss``: -E[log q(theta | h)] from the guided flow ODE (Barber-Agakov).
 - ``j_loss``: -omega_tau E||w||^2, the plug-in estimate of the EIG rate R(tau) = omega_tau E||w*||^2 (EIG is its
   integral over tau in [0, 1]); no bound: it is too large where w overshoots w*.
+- ``spce_loss``: -sPCE with L contrastive prior samples and the simulator's true likelihood (iDAD-style; only for
+  simulators with ``log_likelihood``, and no flow involved): a reference for what the policy class can reach.
 - ``j_bound``: -J(tau) with J = omega_tau E[2 <w, r> - ||w||^2] and the flow-matching residual r = u_tau - v_prior(x),
   a lower bound on the rate: J - R = -omega_tau E||w - w*||^2 (notes/ideas/policy_objectives.md). The prior field is
   the one the guidance was trained against ("learned"): the learned prior's velocity v_prior(x) for a guidance trained
@@ -33,6 +35,7 @@ Typical step::
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -148,6 +151,31 @@ def divergence_loss(guidance, point: FlowTimePoint, history: Tensor, *, divergen
     else:
         div = hutchinson_divergence(w, point.x, point.probe, create_graph=True)
     return div.mean()
+
+
+def contrastive_terms(
+    sim, theta: Tensor, eps: Tensor, y: Tensor, n_contrastive: int, chunk: int = 2**18
+) -> tuple[Tensor, Tensor]:
+    """Per-rollout sPCE and sNMC (B,) each, differentiable in eps and y, for rollouts theta (B, d), designs eps
+    (B, q, dx), observations y (B, q, dy), with the same L = ``n_contrastive`` prior samples theta_1..L per rollout:
+        sPCE = log p(h | theta_0) - log sum_{l=0..L} p(h | theta_l) + log(L + 1)    (lower bound)
+        sNMC = log p(h | theta_0) - log sum_{l=1..L} p(h | theta_l) + log(L)        (upper bound)"""
+    ll0 = sim.log_likelihood(theta, eps, y)  # (B,)
+    lse = torch.full_like(ll0, -math.inf)  # running logsumexp over the contrastive samples
+    per = max(1, chunk // len(theta))  # contrastive samples per pass
+    for c0 in range(0, n_contrastive, per):
+        c = min(per, n_contrastive - c0)
+        th = sim.sample_prior(len(theta) * c, theta.device)
+        ll = sim.log_likelihood(th, eps.repeat_interleave(c, 0), y.repeat_interleave(c, 0)).reshape(len(theta), c)
+        lse = torch.logaddexp(lse, torch.logsumexp(ll, dim=1))
+    lower = ll0 - torch.logaddexp(lse, ll0) + math.log(n_contrastive + 1)
+    upper = ll0 - lse + math.log(n_contrastive)
+    return lower, upper
+
+
+def spce_loss(sim, theta: Tensor, eps: Tensor, y: Tensor, n_contrastive: int) -> Tensor:
+    """-sPCE of the rollouts (theta, designs eps, observations y from ``rollout(..., return_data=True)``)."""
+    return -contrastive_terms(sim, theta, eps, y, n_contrastive)[0].mean()
 
 
 def density_loss(sampler: PosteriorSampler, theta: Tensor, history: Tensor) -> Tensor:

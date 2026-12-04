@@ -1,0 +1,35 @@
+# PK flow for the flow-stage study (runs/scripts/evaluation/eval_flow_stages.py): as runs/configs/pk/flow_attn.yaml,
+# but on histories of up to Q = 5 experiments, keeping 10 log-spaced guidance checkpoints <out stem>_epNNNN.pt.
+# About 45 min on one L4.
+#   python runs/scripts/training/train_flow.py --config runs/configs/pk/flow_q5.yaml
+out: checkpoints/pk_flow_q5.pt
+init_prior: null             # flow checkpoint whose frozen prior to use; null = train the prior first
+prior_epochs: 50
+hidden_dims: [512, 512, 512]  # prior network
+# encoder + guidance
+epochs: 400
+steps_per_epoch: 1000
+batch: 256
+lr: 1.0e-3
+Q: 5                         # iDAD: T = 5
+q_min: 1
+normalize_y: true
+param: h
+guidance_hidden_dims: [512, 512, 512, 512]
+encoder: attention
+enc_hidden_dims: [256, 256]
+embed_dim: 64
+attn_layers: 4
+attn_heads: 4
+attn_ff_dim: 256
+activation: silu
+ckpt_every: 50
+save_epochs: [1, 2, 5, 10, 20, 40, 80, 150, 250, 400]  # log-spaced stages
+seed: 1
+# run
+simulator: pharmacokinetic
+prior_only: false
+init_flow: null
+device: cuda
+sim_device: cuda
+normalization_samples: 1000000

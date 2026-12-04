@@ -1,4 +1,12 @@
-"""Stage 2 for location finding: train the design policy on top of the frozen flow from runs/scripts/training/train_flow.py.
+"""Stage 2: train the design policy on top of the frozen flow from runs/scripts/training/train_flow.py.
+
+Simulators: location finding, the iDAD pharmacokinetic and SIR models and the linear-Gaussian toy; the simulator and
+its settings come from the flow checkpoint (build_sim), so the same config keys serve all of them. The inverse PDE has
+its own script (runs/scripts/pde/train_pde_policy.py: latent flows, sensor-movement actions) and is rejected here.
+What differs between simulators is handled by the simulator: sim.prepare(device) (the SIR path bank),
+sim.order_design in the rollout (SIR: increasing measurement times) and sim.design_box, the range designs must stay in
+(PK and SIR: (-1, 1), mapped to times), which the policy's design_bound (bound_type coord) must respect. The policy's Q
+may not exceed the flow's Q (longer histories than the flow was trained on).
 
 The policy shares the guidance model's (frozen) history encoder and only its head is trained; with own_encoder it has
 a separate, freshly initialised history encoder that is trained with the head. Settings:
@@ -14,6 +22,8 @@ utility density     E[log q(theta | h_{1:q})] at the end of the rollout (Barber-
                       log q from the guided flow ODE (dopri5 by default, Hutchinson divergence by default, autograd).
 utility j_loss      omega_tau E||w||^2 at the same points as divergence (omega_tau = tau / c_tau): the plug-in
                       estimate of the EIG rate, whose integral over tau is the EIG; not a bound.
+utility spce        -sPCE with spce_L contrastive prior samples and the simulator's true likelihood (iDAD-style, no flow
+                      involved; only for simulators with a likelihood): a reference for what the policy class can reach.
 utility j_bound     J = omega_tau E[2 <w, r> - ||w||^2] with r = u_tau - v_prior(x), a lower bound on the EIG rate
                       (equal at w = w*); no divergence. See flow_bed.pipeline.policy_loss.
 prior_field         (j_bound) the prior score in r: "learned" (the frozen prior network) or "gaussian" (analytic,
@@ -23,7 +33,7 @@ whole rollout, the policy's objective for a fixed number of experiments.
 detach_policy_input the history the policy reads is detached: the loss reaches each design only through its own
                       observation, not through the policy's later inputs.
 tau_max             (divergence and J utilities) tau ~ U[0, tau_max]: the information about theta blurred by noise of std
-                      (1 - tau_max) / tau_max, which caps the reward for resolving a source beyond that scale;
+                      (1 - tau_max) / tau_max, which caps the reward for resolving theta beyond that scale;
                       tau_anneal_frac f raises tau_max linearly to 1 over the last f of the steps (the policy at the
                       start of the annealing is also saved as <out>_before_anneal.pt).
 tau_coarse A B      (divergence and J utilities) per batch, tau ~ Beta(A, B) with probability alpha, else tau ~ U[0, 1] (a
@@ -31,15 +41,15 @@ tau_coarse A B      (divergence and J utilities) per batch, tau ~ Beta(A, B) wit
                       steps, falls linearly to 0 over the next N, and is 0 for the rest.
 
 eval_every n        every n epochs (and before training) the policy is evaluated on fixed validation rollouts of length
-                      Q with the eval_metrics (flow_bed.pipeline.policy_eval: eig_div, eig_j, j_bound, ba, true_eig, spce with
-                      eval_spce_L contrastive samples where the simulator has a likelihood); rows go to eval_csv, and
+                      Q with the eval_metrics (flow_bed.pipeline.policy_eval: eig_div, eig_j, j_bound, ba, true_eig, spce and snmc
+                      with eval_spce_L contrastive samples where the simulator has a likelihood); rows go to eval_csv, and
                       the policy with the best value of its utility's metric (or, if that is not evaluated, of the
                       first metric) is saved as <out>_best.pt.
 
 All settings come from the YAML file given by --config (required, the only argument); every field of
 PolicyConfig in flow_bed.schemas must be in it, and unknown keys are errors (see flow_bed.config).
 
-    python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml
+    python runs/scripts/training/train_policy.py --config runs/configs/lf/policy_div.yaml
 """
 
 from __future__ import annotations
@@ -68,6 +78,7 @@ from flow_bed.pipeline.policy_loss import (
     j_bound_loss,
     j_loss,
     rollout,
+    spce_loss,
 )
 from flow_bed.pipeline.training import q_max_at
 from flow_bed.schemas import PolicyConfig
@@ -80,7 +91,9 @@ def main(argv: list[str] | None = None) -> None:
     tau_options = [args.tau_coarse is not None, args.tau_max < 1 or args.tau_anneal_frac > 0]
     if sum(tau_options) > 1:
         raise ConfigError("tau_coarse and tau_max / tau_anneal_frac are mutually exclusive")
-    flow_time = args.utility != "density"  # the utility is evaluated at flow times tau
+    flow_time = args.utility not in ("density", "spce")  # the utility is evaluated at flow times tau
+    if (args.utility == "spce") != (args.spce_L is not None):
+        raise ConfigError("spce_L is set exactly when utility is spce")
     if any(tau_options) and not flow_time:
         raise ConfigError("the tau options need a flow-time utility (divergence, j_loss, j_bound)")
     if args.n_tau < 1 or (args.n_tau > 1 and not flow_time):
@@ -99,10 +112,25 @@ def main(argv: list[str] | None = None) -> None:
     torch.manual_seed(args.seed)
     dev = torch.device(args.device)
 
-    # frozen flow: prior, guidance and history encoder; the outcome model (sigma, m) is the flow's
+    # frozen flow: prior, guidance and history encoder; the simulator and its settings are the flow's
     ck = torch.load(args.flow_ckpt, map_location=dev)
-    sim = build_sim(ck["config"])
-    cfg.update({k: getattr(sim, k) for k in OUTCOME_KEYS if hasattr(sim, k)})  # location finding only
+    flow_cfg = ck["config"]
+    simulator = flow_cfg.get("simulator", "location_finding")
+    if simulator == "inverse_pde" or flow_cfg.get("latent_dim") is not None:
+        raise ConfigError("inverse PDE (latent) flows: use runs/scripts/pde/train_pde_policy.py")
+    if args.Q > flow_cfg["Q"]:
+        raise ConfigError(f"Q = {args.Q} exceeds the flow's Q = {flow_cfg['Q']} (longest history it was trained on)")
+    sim = build_sim(flow_cfg)
+    if sim.design_box is not None and (
+        args.design_bound is None or args.bound_type != "coord" or args.design_bound > sim.design_box
+    ):
+        raise ConfigError(f"{simulator} designs must lie in (-{sim.design_box}, {sim.design_box}) per coordinate: "
+                          f"set bound_type: coord and design_bound <= {sim.design_box}")
+    sim.prepare(dev)
+    if args.utility == "spce" and not hasattr(sim, "log_likelihood"):
+        raise ConfigError(f"utility spce needs a likelihood, which {type(sim).__name__} does not have")
+    cfg["simulator"] = simulator
+    cfg.update({k: getattr(sim, k) for k in OUTCOME_KEYS if hasattr(sim, k)})  # location finding: sigma, m
     if args.own_encoder:
         cfg["policy_encoder"] = {k: ck["config"][k] for k in ENCODER_KEYS if k in ck["config"]}
         cfg["policy_encoder"]["activation"] = args.activation
@@ -147,12 +175,13 @@ def main(argv: list[str] | None = None) -> None:
     eval_keys = list(dict.fromkeys(args.eval_metrics))  # in the given order, without repeats
     if args.eval_every is not None and not eval_keys:
         raise ConfigError("eval_metrics must name at least one metric when eval_every is set")
-    if "spce" in eval_keys and not hasattr(sim, "log_likelihood"):
-        raise ConfigError(f"eval_metrics: spce needs a likelihood, which {type(sim).__name__} does not have")
+    contrastive = [m for m in ("spce", "snmc") if m in eval_keys]
+    if contrastive and not hasattr(sim, "log_likelihood"):
+        raise ConfigError(f"eval_metrics: {contrastive} need a likelihood, which {type(sim).__name__} does not have")
     if "true_eig" in eval_keys and not hasattr(sim, "analytic_eig"):
         raise ConfigError(f"eval_metrics: true_eig needs an analytic EIG, which {type(sim).__name__} does not have")
-    if ("spce" in eval_keys) != (args.eval_spce_L is not None):
-        raise ConfigError("eval_spce_L is set exactly when eval_metrics contains spce")
+    if bool(contrastive) != (args.eval_spce_L is not None):
+        raise ConfigError("eval_spce_L is set exactly when eval_metrics contains spce or snmc")
     select = SELECT[args.utility] if SELECT[args.utility] in eval_keys else (eval_keys or [None])[0]
     eval_file = eval_writer = None
     if args.eval_every is not None and args.eval_csv is not None:
@@ -204,7 +233,11 @@ def main(argv: list[str] | None = None) -> None:
             point = flow_time_point(prior, theta, taus)  # drawn before the rollout
 
         # Rollout
-        history = rollout(policy, guidance.encoder, sim, theta, q, detach_policy_input=args.detach_policy_input)
+        if args.utility == "spce":
+            history, eps, y = rollout(policy, guidance.encoder, sim, theta, q,
+                                      detach_policy_input=args.detach_policy_input, return_data=True)
+        else:
+            history = rollout(policy, guidance.encoder, sim, theta, q, detach_policy_input=args.detach_policy_input)
 
         # Loss computation
         if args.utility == "divergence":
@@ -213,6 +246,8 @@ def main(argv: list[str] | None = None) -> None:
             loss = j_loss(guidance, prior, point, history)
         elif args.utility == "j_bound":
             loss = j_bound_loss(guidance, prior, point, history, prior_field=args.prior_field)
+        elif args.utility == "spce":
+            loss = spce_loss(sim, theta, eps, y, args.spce_L)
         else:
             nfe[0] = 0
             loss = density_loss(sampler, theta, history)

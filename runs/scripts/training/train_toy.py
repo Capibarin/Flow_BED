@@ -28,7 +28,7 @@ def main(argv: list[str] | None = None) -> None:
     prior = PriorFlowModel(args.dim, hidden_dims=args.hidden_dims, activation=args.activation).to(dev)
     opt = torch.optim.Adam(prior.parameters(), lr=args.lr)
     for step in range(args.steps):
-        loss = prior.shared_step(sim.sample_prior(args.batch, dev))
+        loss = prior.loss(sim.sample_prior(args.batch, dev))
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -41,7 +41,7 @@ def main(argv: list[str] | None = None) -> None:
     opt = torch.optim.Adam([p for p in guidance.parameters() if p.requires_grad], lr=args.lr)  # encoder + net
     for step in range(args.steps):
         n_obs = int(torch.randint(1, args.max_obs + 1, ()))
-        loss = guidance.shared_step(sim.sample_joint(args.batch, n_obs, dev))
+        loss = guidance.loss(sim.sample_joint(args.batch, n_obs, dev))
         opt.zero_grad()
         loss.backward()
         opt.step()

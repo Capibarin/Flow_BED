@@ -117,3 +117,13 @@ def test_sir_policy_designs_increase_in_time(sir):
     assert (eps.diff(dim=1) > 0).all() and (eps > -1).all() and (eps < 1).all()
     h.sum().backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in policy.net.parameters())
+
+
+def test_simulator_interface_defaults():
+    from flow_bed.simulators import LinearGaussian, Pharmacokinetic, Simulator
+
+    for sim in (LinearGaussian(dim=2), Pharmacokinetic(), SIR(n_paths=64, sde_dt=0.1, save_dt=0.1)):
+        assert isinstance(sim, Simulator)
+        sim.prepare("cpu")
+        theta, eps, y = sim.training_joint(5, 3, "cpu")
+        assert theta.shape == (5, sim.dim) and eps.shape == (5, 3, sim.eps_dim) and y.shape == (5, 3, sim.y_dim)

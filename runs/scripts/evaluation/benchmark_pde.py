@@ -11,7 +11,6 @@ import torch
 import yaml
 
 from flow_bed.pipeline.builders import build_autoencoder, build_flow, build_sim
-from flow_bed.pipeline.training import sample_training_joint
 
 
 def main():
@@ -94,10 +93,10 @@ def main():
     )
 
     def training_batch():
-        fields, eps, y = sample_training_joint(sim, cfg["batch"], cfg["Q"], "cuda")
+        fields, eps, y = sim.training_joint(cfg["batch"], cfg["Q"], "cuda")
         with torch.no_grad():
             z = autoencoder.encode(fields)
-        loss = guidance.shared_step((z, eps, y))
+        loss = guidance.loss((z, eps, y))
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -105,10 +104,10 @@ def main():
 
     with torch.no_grad():
         _, results["gpu_simulation_cold_s"] = timed(
-            lambda: sample_training_joint(sim, cfg["batch"], cfg["Q"], "cuda")
+            lambda: sim.training_joint(cfg["batch"], cfg["Q"], "cuda")
         )
         timings = [
-            timed(lambda: sample_training_joint(sim, cfg["batch"], cfg["Q"], "cuda"))[1]
+            timed(lambda: sim.training_joint(cfg["batch"], cfg["Q"], "cuda"))[1]
             for _ in range(3)
         ]
         results["gpu_simulation_warm_s"] = sum(timings) / len(timings)
@@ -122,7 +121,7 @@ def main():
     sim._dense = None
     with torch.no_grad():
         _, results["cpu_simulation_s"] = timed(
-            lambda: sample_training_joint(sim, cfg["batch"], cfg["Q"], "cpu")
+            lambda: sim.training_joint(cfg["batch"], cfg["Q"], "cpu")
         )
     results["simulation_speedup"] = results["cpu_simulation_s"] / results["gpu_simulation_warm_s"]
     args.out.parent.mkdir(parents=True, exist_ok=True)

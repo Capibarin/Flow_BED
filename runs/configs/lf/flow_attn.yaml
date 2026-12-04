@@ -29,6 +29,7 @@ attn_heads: 4
 attn_ff_dim: 256
 activation: silu
 ckpt_every: 50
+save_epochs: null             # guidance epochs at which a copy <out stem>_epNNNN.pt is kept
 seed: 1
 # run
 simulator: location_finding

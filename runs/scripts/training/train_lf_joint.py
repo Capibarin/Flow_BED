@@ -54,7 +54,7 @@ def stratified_times(batch: int, device) -> Tensor:
 
 
 def score_loss(guidance: LikelihoodGuidanceModel, theta1, theta0, t, history) -> Tensor:
-    """The guidance's training loss (residual regression, as in shared_step) with given flow times t (B,), base noise
+    """The guidance's training loss (residual regression, as in LikelihoodGuidanceModel.loss) with given flow times t (B,), base noise
     theta0 and encoded history (B, out_dim)."""
     return guidance.residual_loss(theta1, theta0, t, history)
 
@@ -112,14 +112,14 @@ def main(argv: list[str] | None = None) -> None:
         pre_total = args.pre_epochs * spe
         pre_warmup = int(0.002 * pre_total)
         prior = PriorFlowModel(sim.dim, hidden_dims=args.hidden_dims, activation=args.activation).to(dev)
-        train("prior", list(prior.parameters()), lambda step: prior.shared_step(sim.sample_prior(B, dev)),
+        train("prior", list(prior.parameters()), lambda step: prior.loss(sim.sample_prior(B, dev)),
               pre_total, args.lr_pre, spe)
         prior.eval()
         guidance = build_guidance(cfg, sim, prior).to(dev)
 
         def pre_loss(step):
             q = int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, pre_warmup) + 1, ()))
-            return guidance.shared_step(sim.sample_joint(B, q, dev))
+            return guidance.loss(sim.sample_joint(B, q, dev))
 
         g_params = [p for p in guidance.parameters() if p.requires_grad]  # encoder + guidance net (prior is frozen)
         train("guidance-pre", g_params, pre_loss, pre_total, args.lr_pre, spe)
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None) -> None:
             tok_g.append(enc.tokens(y_new.detach(), xi.detach()))
             guidance_loss = guidance_loss + score_loss(guidance, theta, theta0_g, tau_g, enc.pool(torch.cat(tok_g, 1)))
         if args.random_mix > 0:  # keep the guidance accurate off the policy's histories
-            guidance_loss = guidance_loss + args.random_mix * q * guidance.shared_step(sim.sample_joint(B, q_mix, dev))
+            guidance_loss = guidance_loss + args.random_mix * q * guidance.loss(sim.sample_joint(B, q_mix, dev))
 
         # policy: gradient of the divergence utility w.r.t. the policy weights only
         grads = torch.autograd.grad(policy_loss, p_params)

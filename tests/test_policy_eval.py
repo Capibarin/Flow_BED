@@ -6,7 +6,7 @@ import torch
 from flow_bed.models import LikelihoodGuidanceModel, PosteriorSampler, PriorFlowModel
 from flow_bed.models.history_encoder import HistoryEncoder
 from flow_bed.models.policy import Policy
-from flow_bed.pipeline.policy_eval import METRICS, evaluate_policy, spce
+from flow_bed.pipeline.policy_eval import METRICS, contrastive_bounds, evaluate_policy
 from flow_bed.pipeline.true_posterior import log_lik
 from flow_bed.schemas import EvalMetric
 from flow_bed.simulators import SIR, LinearGaussian, Pharmacokinetic
@@ -43,7 +43,7 @@ def test_evaluation_is_reproducible_and_leaves_the_random_stream_alone():
     after = torch.rand(3)
     assert torch.equal(before, after)  # the training stream is untouched
     assert run(sim, models) == first  # same validation set, same policy -> same metrics
-    assert set(first) == {"eig_div", "eig_j", "j_bound", "ba", "spce"}
+    assert set(first) == {"eig_div", "eig_j", "j_bound", "ba", "spce", "snmc"}
     assert all(math.isfinite(v) for v in first.values())
     assert first["spce"] <= math.log(51) + 1e-6
 
@@ -62,7 +62,8 @@ def test_spce_grows_with_informative_data():
     theta = sim.sample_prior(64)
     few = sim.sample_design(64, 1)
     many = sim.sample_design(64, 10)
-    assert spce(sim, theta, many, sim.simulate(theta, many), 2000) > spce(sim, theta, few, sim.simulate(theta, few), 2000)
+    spce_many = contrastive_bounds(sim, theta, many, sim.simulate(theta, many), 2000)[0].mean()
+    assert spce_many > contrastive_bounds(sim, theta, few, sim.simulate(theta, few), 2000)[0].mean()
 
 
 def test_only_the_requested_metrics_are_computed_and_they_match_the_full_run():
@@ -98,5 +99,16 @@ def test_linear_gaussian_analytic_eig():
     torch.manual_seed(0)  # sPCE with many contrastive samples approaches the analytic EIG from below
     theta = sim.sample_prior(256)
     y = sim.simulate(theta, eps.expand(256, -1, -1))
-    lower = spce(sim, theta, eps.expand(256, -1, -1), y, 20000)
+    lower, upper = (v.mean().item() for v in contrastive_bounds(sim, theta, eps.expand(256, -1, -1), y, 20000))
     assert lower <= math.log(20001) and abs(lower - math.log(9)) < 0.15
+    assert upper >= lower and abs(upper - math.log(9)) < 0.15  # sNMC: at large L both are close to the EIG
+
+
+def test_snmc_brackets_the_exact_eig_of_random_designs():
+    sim = LinearGaussian(dim=2, noise=0.5)
+    torch.manual_seed(1)
+    theta, eps, y = sim.sample_joint(8192, 4)
+    exact = sim.analytic_eig(eps).mean().item()
+    for n in (5, 20):  # few contrastive samples: the bracket is wider than the Monte Carlo error
+        lower, upper = (v.mean().item() for v in contrastive_bounds(sim, theta, eps, y, n))
+        assert lower < exact < upper

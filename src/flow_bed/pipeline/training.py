@@ -7,34 +7,16 @@ import time
 
 import torch
 
-from flow_bed.simulators.inverse_pde import InversePDE
-
-
-@torch.no_grad()
-def sample_training_joint(sim, n: int, n_obs: int, device=None):
-    """LF random designs, or a prefix of a complete random PDE sensor trajectory.
-
-    PDE histories use the paper's four bounded displacement actions and 57
-    scalar readings. Generate noise once for the whole trajectory before
-    taking a prefix, so its reference scale does not change with history length.
-    """
-    if not isinstance(sim, InversePDE):
-        return sim.sample_joint(n, n_obs, device)
-    theta = sim.sample_prior(n, device)
-    eps = sim.trajectory_design(sim.sample_displacements(n, device))
-    y = sim.simulate(theta, eps)
-    return theta, eps[:, :n_obs], y[:, :n_obs]
-
 
 @torch.no_grad()
 def estimate_y_normalization(sim, n_samples: int, batch_size: int, n_obs: int = 1, device=None):
-    """Estimate scalar observation mean/std in bounded batches of prior draws."""
+    """Scalar mean and std of the observations in ``sim.training_joint`` histories of ``n_obs`` designs, in batches."""
     if n_samples < 2 or batch_size < 1:
         raise ValueError("Normalization needs at least two samples and a positive batch size")
     count, mean, m2 = 0, 0.0, 0.0
     for start in range(0, n_samples, batch_size):
         n = min(batch_size, n_samples - start)
-        _, _, y = sample_training_joint(sim, n, n_obs, device)
+        _, _, y = sim.training_joint(n, n_obs, device)
         values = y.double()
         batch_count = values.numel()
         batch_mean = values.mean().item()

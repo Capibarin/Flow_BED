@@ -1,10 +1,11 @@
 # Policy on the linear-Gaussian toy flow (runs/configs/toy/flow_attn.yaml): divergence utility on Q = 10 designs with
 # |eps| <= 1, evaluated against the exact EIG of its designs (true_eig) and the optimum d/2 log(1 + Q / (d noise^2)).
-#   python runs/scripts/training/train_lf_policy.py --config runs/configs/toy/policy_div.yaml
+#   python runs/scripts/training/train_policy.py --config runs/configs/toy/policy_div.yaml
 flow_ckpt: checkpoints/toy_flow_attn.pt
 out: checkpoints/toy_policy_div.pt
 log_csv: checkpoints/logs/toy_policy_div.csv
 utility: divergence          # divergence | density | j_loss | j_bound
+spce_L: null                 # spce utility only: contrastive samples per rollout
 divergence: hutchinson
 prior_field: learned         # j_bound only: learned | gaussian (analytic, theta ~ N(0, I))
 # how the policy is trained

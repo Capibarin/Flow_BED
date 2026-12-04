@@ -51,6 +51,7 @@ attn_layers: 2
 attn_heads: 4
 attn_ff_dim: 256
 ckpt_every: 10
+save_epochs: null             # guidance epochs at which a copy <out stem>_epNNNN.pt is kept
 seed: 42
 # run
 init_prior: null

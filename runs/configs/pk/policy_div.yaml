@@ -1,10 +1,11 @@
 # Decoupled policy for the pharmacokinetic model on its frozen flow (runs/configs/pk/flow_attn.yaml): divergence
 # utility (Hutchinson) on the final history of Q = 5 experiments, as in runs/configs/lf/policy_div.yaml.
-#   python runs/scripts/training/train_lf_policy.py --config runs/configs/pk/policy_div.yaml
+#   python runs/scripts/training/train_policy.py --config runs/configs/pk/policy_div.yaml
 flow_ckpt: checkpoints/pk_flow_attn.pt
 out: checkpoints/pk_policy_div.pt
 log_csv: checkpoints/logs/pk_policy_div.csv
 utility: divergence          # divergence | density | j_loss | j_bound
+spce_L: null                 # spce utility only: contrastive samples per rollout
 divergence: hutchinson
 prior_field: learned         # j_bound only: learned | gaussian (analytic, theta ~ N(0, I))
 # how the policy is trained

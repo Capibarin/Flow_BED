@@ -15,7 +15,7 @@ from flow_bed.pipeline.builders import (
     build_sim,
     validate_prior_config,
 )
-from flow_bed.pipeline.training import estimate_y_normalization, sample_training_joint
+from flow_bed.pipeline.training import estimate_y_normalization
 from flow_bed.simulators import InversePDE
 from flow_bed.simulators.location_finding import LocationFinding
 
@@ -81,9 +81,9 @@ def test_simulator_selection_keeps_legacy_location_finding(sim):
 
 def test_pde_history_prefix_preserves_full_trajectory_noise(sim):
     torch.manual_seed(7)
-    theta, eps, y = sample_training_joint(sim, 2, 57)
+    theta, eps, y = sim.training_joint(2, 57)
     torch.manual_seed(7)
-    short_theta, short_eps, short_y = sample_training_joint(sim, 2, 6)
+    short_theta, short_eps, short_y = sim.training_joint(2, 6)
     assert torch.equal(short_theta, theta)
     assert torch.equal(short_eps, eps[:, :6])
     assert torch.equal(short_y, y[:, :6])
@@ -98,7 +98,7 @@ def test_observation_normalization_uses_bounded_batches():
             self.count = 0
             self.requests = []
 
-        def sample_joint(self, n, n_obs, device):
+        def training_joint(self, n, n_obs, device):
             self.requests.append(n)
             theta = torch.arange(self.count, self.count + n, device=device).float()[:, None]
             self.count += n
@@ -146,7 +146,7 @@ def test_pde_flow_trains_saves_reloads_and_samples(flow_main, config, tmp_path):
     assert guidance.encoder.y_loc == cfg["y_loc"]
     assert all(not p.requires_grad for p in prior.parameters())
     assert all(torch.isfinite(value).all() for value in saved["guidance"].values())
-    _, eps, y = sample_training_joint(sim, 1, 6)
+    _, eps, y = sim.training_joint(1, 6)
     with torch.no_grad():
         history = guidance.encoder(y, eps)
         samples = PosteriorSampler(prior, guidance, solver="rk4", n_steps=2).sample(2, history)
@@ -215,7 +215,7 @@ def test_latent_flow_trains_reloads_decodes_and_reuses_representation(flow_main,
     prior, _ = build_flow(saved["config"], sim)
     assert prior.dim == 4
     sampler = build_posterior_sampler(saved, sim, solver="rk4", n_steps=2)
-    _, eps, y = sample_training_joint(sim, 2, 6)
+    _, eps, y = sim.training_joint(2, 6)
     with torch.no_grad():
         history = sampler.latent_sampler.vf.guidance.encoder(y, eps)
         fields = sampler.sample(3, history)

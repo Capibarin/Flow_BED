@@ -21,8 +21,10 @@ import math
 import torch
 from torch import Tensor
 
+from flow_bed.simulators.base import Simulator
 
-class Pharmacokinetic:
+
+class Pharmacokinetic(Simulator):
     def __init__(
         self,
         dose_over_volume: float = 400.0,
@@ -33,6 +35,7 @@ class Pharmacokinetic:
         t_max: float = 24.0,
     ):
         self.dim, self.eps_dim, self.y_dim = 3, 1, 1
+        self.design_box = 1.0
         self.dose_over_volume = dose_over_volume
         self.prior_loc = torch.tensor(prior_loc)
         self.prior_scale = math.sqrt(prior_var)
@@ -75,8 +78,3 @@ class Pharmacokinetic:
         """theta (B, 3), eps (B, n, 1) -> y (B, n, 1)."""
         z = self.mean(theta, eps)
         return z * (1 + math.sqrt(self.mult_var) * torch.randn_like(z)) + math.sqrt(self.add_var) * torch.randn_like(z)
-
-    def sample_joint(self, n: int, n_obs: int = 1, device=None) -> tuple[Tensor, Tensor, Tensor]:
-        theta = self.sample_prior(n, device)
-        eps = self.sample_design(n, n_obs, device)
-        return theta, eps, self.simulate(theta, eps)

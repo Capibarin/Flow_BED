@@ -30,6 +30,7 @@ from torch import Tensor
 
 from flow_bed.simulators._inverse_pde_dense import DensePDEOperators
 from flow_bed.simulators._navier_stokes import solve_velocity
+from flow_bed.simulators.base import Simulator
 
 
 def _build_mesh(mesh: str, mesh_resolution: int, buildings) -> MeshTri:
@@ -95,7 +96,7 @@ def _transport(u, v, w):
     )
 
 
-class InversePDE:
+class InversePDE(Simulator):
     """Batched finite-element simulator with the existing simulator sampling API.
 
     ``theta`` has shape (B, dim) and contains actual field values, with mean
@@ -237,6 +238,9 @@ class InversePDE:
         """Build/reuse the persistent full transition cache for the dense backend."""
         if self._dense is not None:
             self._dense.prepare(device)
+
+    def prepare(self, device=None) -> None:
+        self.prepare_operators(device if device is not None else "cpu")
 
     def release_operators(self):
         """Release device copies without deleting the reusable on-disk operators."""
@@ -398,10 +402,15 @@ class InversePDE:
             reference = reference.reshape(-1, 1, 1)
         return mean + self.noise_fraction * reference * torch.randn_like(mean)
 
-    def sample_joint(self, n: int, n_obs: int = 1, device=None) -> tuple[Tensor, Tensor, Tensor]:
+    @torch.no_grad()
+    def training_joint(self, n: int, n_obs: int, device=None) -> tuple[Tensor, Tensor, Tensor]:
+        """The first n_obs readings of complete random sensor trajectories (the paper's four bounded displacement
+        actions, 57 readings). The noise is drawn for the whole trajectory before the prefix is taken, so its
+        reference scale does not change with the history length."""
         theta = self.sample_prior(n, device)
-        eps = self.sample_design(n, n_obs, device)
-        return theta, eps, self.simulate(theta, eps)
+        eps = self.trajectory_design(self.sample_displacements(n, device))
+        y = self.simulate(theta, eps)
+        return theta, eps[:, :n_obs], y[:, :n_obs]
 
     def sample_displacements(self, n: int, device=None) -> Tensor:
         """Four independent uniform actions respecting the paper's safety bounds."""

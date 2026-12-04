@@ -144,7 +144,7 @@ def test_guidance_loss_is_the_regression_onto_the_prior_velocity_residual():
     guidance = LikelihoodGuidanceModel(prior, encoder, hidden_dims=[8], parametrization="h")
     theta, eps, y = sim.sample_joint(16, 3)
     torch.manual_seed(1)
-    loss = guidance.shared_step((theta, eps, y))
+    loss = guidance.loss((theta, eps, y))
     torch.manual_seed(1)
     theta0 = torch.randn_like(theta)
     t = torch.rand(16, 1)

@@ -32,8 +32,10 @@ import math
 import torch
 from torch import Tensor
 
+from flow_bed.simulators.base import Simulator
 
-class SIR:
+
+class SIR(Simulator):
     def __init__(
         self,
         n_paths: int = 100_000,
@@ -50,6 +52,7 @@ class SIR:
         chunk: int = 20_000,
     ):
         self.dim, self.eps_dim, self.y_dim = 2, 1, 1
+        self.design_box = 1.0
         self.n_paths, self.sde_dt, self.save_dt, self.seed = n_paths, sde_dt, save_dt, seed
         self.population, self.initial_infected = population, initial_infected
         self.prior_loc, self.prior_scale = torch.tensor(prior_loc), prior_scale
@@ -99,6 +102,10 @@ class SIR:
             self._banks[key] = (theta, paths, theta[:, 0].contiguous())
         return self._banks[key]
 
+    def prepare(self, device=None) -> None:
+        """Build the path bank on ``device`` now rather than at the first draw."""
+        self.bank(device)
+
     def sample_prior(self, n: int, device=None) -> Tensor:
         """theta from the bank (approximately N(0, I)), shape (n, 2)."""
         theta, _, _ = self.bank(device)
@@ -131,8 +138,3 @@ class SIR:
         frac = pos - i0
         lo, hi = path.gather(1, i0), path.gather(1, i0 + 1)
         return (lo + frac * (hi - lo))[..., None]
-
-    def sample_joint(self, n: int, n_obs: int = 1, device=None) -> tuple[Tensor, Tensor, Tensor]:
-        theta = self.sample_prior(n, device)
-        eps = self.sample_design(n, n_obs, device)
-        return theta, eps, self.simulate(theta, eps)

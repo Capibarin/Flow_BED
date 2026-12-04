@@ -1,0 +1,50 @@
+# Reference policy for PK: the same architecture and budget as policy_q5_jbound_long.yaml, trained on sPCE with the true
+# likelihood (iDAD-style, L = 1023 contrastive samples, no flow involved): what the policy class can reach under this
+# simulator, to compare the J-bound policy against.
+#   python runs/scripts/training/train_policy.py --config runs/configs/pk/policy_q5_spce.yaml
+flow_ckpt: checkpoints/pk_flow_q5.pt
+out: checkpoints/pk_policy_q5_spce.pt
+log_csv: checkpoints/logs/pk_policy_q5_spce.csv
+utility: spce
+spce_L: 1023
+divergence: hutchinson
+prior_field: learned
+detach_policy_input: false
+own_encoder: true
+policy_enc_hidden_dims: null
+n_tau: 1
+tau_max: 1.0
+tau_anneal_frac: 0.0
+tau_coarse: null
+tau_mix:
+- 0.1
+- 0.8
+Q: 5
+q_min: 2
+epochs: 100
+steps_per_epoch: 1000
+batch: 1024
+lr: 0.0003
+policy_hidden_dims:
+- 128
+- 128
+- 128
+- 128
+activation: silu
+design_bound: 1.0
+bound_type: coord
+solver: dopri5
+tol: 0.001
+n_steps: 20
+ckpt_every: 10
+eval_every: 5
+eval_batch: 4096
+eval_metrics:
+- j_bound
+- spce
+- snmc
+eval_n_tau: 20
+eval_spce_L: 5000
+eval_csv: checkpoints/logs/pk_policy_q5_spce_eval.csv
+seed: 42
+device: cuda

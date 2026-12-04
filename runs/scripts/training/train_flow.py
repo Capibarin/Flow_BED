@@ -8,15 +8,22 @@ Pre-training on random designs (K = 2 sources in 2D, theta ~ N(0, I), random des
 50 epochs x 781 steps (200k samples / batch 256), Adam with a one-cycle schedule (max lr 1e-3), gradient clipping
 at 5, and the number of observations per batch q ~ U{q_min, ..., q_max}, with q_max ramped from q_min to Q.
 prior_epochs trains the prior for a different number of epochs than the guidance; normalize_y standardises the
-observations in the history encoder with their mean and std under random designs (stored in the config).
+observations in the history encoder with their mean and std in histories of Q random designs (stored in the config).
+
+The script is the same for every simulator; what differs comes from the simulator (flow_bed.simulators.base):
+sim.prepare(device) does its one-off set-up (PDE operators, the SIR path bank) and sim.training_joint(n, q, device)
+gives the training histories (independent random designs; for the inverse PDE, prefixes of random sensor
+trajectories). A field representation (the PDE autoencoder) is trained first only if latent_dim is set.
 init_prior skips the prior's training and uses the (frozen) prior of a checkpoint of this script instead (or of any
 checkpoint with "config" and "prior", e.g. a prior-only one); its architecture comes from that checkpoint, and the
 random seed is reset before the guidance is built, so the guidance does not depend on how the prior was obtained.
 prior_only trains the prior alone and saves it (config + prior) to out, for a later init_prior.
 sigma and m set the outcome model y ~ N(log(b + sum_k a / (m + |xi - theta_k|^2)), sigma^2) (stored in the config;
 the policy scripts take it from the flow's checkpoint, see build_sim).
-ckpt_every n also saves the model to out every n epochs of the guidance's training.
-The policy is trained afterwards with runs/scripts/training/train_lf_policy.py or runs/scripts/training/train_lf_joint.py.
+ckpt_every n also saves the model to out every n epochs of the guidance's training. save_epochs [e1, e2, ...] keeps a
+separate copy at each listed guidance epoch, <out stem>_ep{e:04d}.pt (e.g. to study the flow at stages of training;
+the prior is the same in all of them).
+The policy is trained afterwards with runs/scripts/training/train_policy.py or runs/scripts/training/train_lf_joint.py.
 
 All settings come from the YAML file given by --config (required, the only argument); every field of
 the flow settings models in flow_bed.schemas must be in it, and unknown keys are errors (see flow_bed.config).
@@ -42,7 +49,6 @@ from flow_bed.pipeline.latent import train_autoencoder
 from flow_bed.pipeline.training import (
     estimate_y_normalization,
     q_max_at,
-    sample_training_joint,
     train,
 )
 from flow_bed.schemas import FlowSettings
@@ -52,7 +58,6 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_config(
         FlowSettings, argv, description=__doc__.split("\n")[0]
     )
-    is_pde = args.simulator == "inverse_pde"
     if not 1 <= args.q_min <= args.Q:
         raise ConfigError("q_min and Q must satisfy 1 <= q_min <= Q")
     if min(args.batch, args.steps_per_epoch, args.epochs) < 1:
@@ -61,6 +66,10 @@ def main(argv: list[str] | None = None) -> None:
         raise ConfigError("prior_epochs must be positive")
     if args.normalize_y and args.normalization_samples < 2:
         raise ConfigError("normalization_samples must be at least 2")
+    if args.save_epochs is not None and (
+        len(set(args.save_epochs)) != len(args.save_epochs) or not all(1 <= e <= args.epochs for e in args.save_epochs)
+    ):
+        raise ConfigError("save_epochs must be distinct epochs between 1 and epochs")
     if args.prior_only and args.init_prior is not None:
         raise ConfigError("prior_only trains a prior; it cannot start from init_prior")
     cfg = {
@@ -76,8 +85,7 @@ def main(argv: list[str] | None = None) -> None:
     cfg.update(theta_dim=int(sim.dim), eps_dim=int(sim.eps_dim), y_dim=int(sim.y_dim), guidance_loss=GUIDANCE_LOSS)
     cfg["flow_dim"] = int(cfg.get("latent_dim") or sim.dim)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    if hasattr(sim, "prepare_operators"):
-        sim.prepare_operators(sim_dev)
+    sim.prepare(sim_dev)
     ck = None
     init_flow = args.init_flow
     initial_checkpoint = init_flow or args.init_prior
@@ -112,7 +120,7 @@ def main(argv: list[str] | None = None) -> None:
     if init_flow is not None:
         cfg.update({key: ck["config"][key] for key in ("y_loc", "y_scale") if key in ck["config"]})
     elif args.normalize_y and not args.prior_only:
-        cfg["y_loc"], cfg["y_scale"] = estimate_y_normalization(sim, args.normalization_samples, args.batch, args.Q if is_pde else 1, sim_dev)
+        cfg["y_loc"], cfg["y_scale"] = estimate_y_normalization(sim, args.normalization_samples, args.batch, args.Q, sim_dev)
         print(f"y standardisation: loc {cfg['y_loc']:.3f}  scale {cfg['y_scale']:.3f}", flush=True)
     total = args.epochs * args.steps_per_epoch
     warmup = int(0.002 * total)
@@ -129,7 +137,7 @@ def main(argv: list[str] | None = None) -> None:
         train(
             "prior",
             list(prior.parameters()),
-            lambda step: prior.shared_step(encode(sim.sample_prior(args.batch, sim_dev))),
+            lambda step: prior.loss(encode(sim.sample_prior(args.batch, sim_dev))),
             prior_total,
             args.lr,
             args.steps_per_epoch,
@@ -147,7 +155,7 @@ def main(argv: list[str] | None = None) -> None:
         guidance.load_state_dict(ck["guidance"])
     args.out.parent.mkdir(parents=True, exist_ok=True)
 
-    def save(epoch):
+    def save(epoch, path=None):
         torch.save(
             {
                 "config": cfg,
@@ -156,18 +164,19 @@ def main(argv: list[str] | None = None) -> None:
                 "epoch": epoch,
                 **representation,
             },
-            args.out,
+            args.out if path is None else path,
         )
 
     def guidance_loss(step):
         q = int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, warmup) + 1, ()))
-        batch = sample_training_joint(sim, args.batch, q, sim_dev)
-        theta, eps, y = batch
-        return guidance.shared_step((encode(theta), eps.to(dev), y.to(dev)))
+        theta, eps, y = sim.training_joint(args.batch, q, sim_dev)
+        return guidance.loss((encode(theta), eps.to(dev), y.to(dev)))
 
     def on_epoch(epoch):
         if args.ckpt_every and epoch % args.ckpt_every == 0 and epoch < args.epochs:
             save(epoch)
+        if args.save_epochs is not None and epoch in args.save_epochs:
+            save(epoch, args.out.with_name(f"{args.out.stem}_ep{epoch:04d}.pt"))
 
     train(
         "guidance",

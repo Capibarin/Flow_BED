@@ -133,7 +133,7 @@ def main(argv=None):
                 losses = {}
                 for q in (6, 12, 18, 57):
                     losses[q] = sum(
-                        guidance.shared_step((z, eps[:, :q], y[:, :q])).item()
+                        guidance.loss((z, eps[:, :q], y[:, :q])).item()
                         for _ in range(cfg["validation_bridges"])
                     ) / cfg["validation_bridges"]
                 result[f"{name}_score_loss_by_q"] = losses
@@ -191,7 +191,7 @@ def main(argv=None):
                 z = ae.encode(theta)
             q = 57 if torch.rand(()).item() < cfg["full_history_fraction"] else int(torch.randint(1, 57, ()))
             optimizer.zero_grad(set_to_none=True)
-            loss = guidance.shared_step((z, eps[:, :q], y[:, :q]))
+            loss = guidance.loss((z, eps[:, :q], y[:, :q]))
             loss.backward()
             norm = torch.nn.utils.clip_grad_norm_(parameters, 5.0)
             if not torch.isfinite(loss) or not torch.isfinite(norm):

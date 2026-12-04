@@ -97,7 +97,9 @@ class PriorFlowModel(nn.Module):
         h = torch.cat([theta_t, timestep_embedding(t, self.time_embed_dim)], dim=-1)
         return self.vf_net(h), self.score_net(h)
 
-    def shared_step(self, theta1: Tensor) -> Tensor:
+    def loss(self, theta1: Tensor) -> Tensor:
+        """Flow-matching loss on prior samples ``theta1`` (B, d): the velocity and score heads on one draw of
+        (theta0, t)."""
         theta0 = torch.randn_like(theta1)
         t = torch.rand(theta1.shape[0], 1, device=theta1.device)
         lam, lam_sp = self.lambda_t(t), self.lambda_sp_t(t)
@@ -172,7 +174,7 @@ class LikelihoodGuidanceModel(nn.Module):
             v_prior, _ = self.prior(theta_t, t)
         return F.mse_loss(self(theta_t, t, history), u_t - v_prior)
 
-    def shared_step(self, batch: tuple[Tensor, Tensor, Tensor]) -> Tensor:
+    def loss(self, batch: tuple[Tensor, Tensor, Tensor]) -> Tensor:
         """``residual_loss`` on joint samples (theta, eps, y), with t ~ U[0, 1] and theta0 ~ N(0, I)."""
         theta1, eps, y = batch
         theta0 = torch.randn_like(theta1)

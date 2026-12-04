@@ -17,4 +17,4 @@ OUT=checkpoints/runs/$RUN
 
 python runs/sbatches/make_config.py runs/configs/lf/policy_div.yaml $OUT/$POLICY.yaml \
     "{flow_ckpt: $OUT/guidance.pt, out: $OUT/$POLICY.pt, log_csv: $OUT/$POLICY.csv}" "$POLICY_SET"
-python runs/scripts/training/train_lf_policy.py --config $OUT/$POLICY.yaml
+python runs/scripts/training/train_policy.py --config $OUT/$POLICY.yaml

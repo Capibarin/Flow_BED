@@ -12,8 +12,10 @@ from __future__ import annotations
 import torch
 from torch import Tensor
 
+from flow_bed.simulators.base import Simulator
 
-class LinearGaussian:
+
+class LinearGaussian(Simulator):
     def __init__(self, dim: int = 2, noise: float = 0.5):
         self.dim, self.noise = dim, noise
         self.eps_dim, self.y_dim = dim, 1
@@ -31,11 +33,6 @@ class LinearGaussian:
         """theta (B, d), eps (B, n, d) -> y (B, n, 1)."""
         mean = (eps * theta[:, None, :]).sum(-1, keepdim=True)
         return mean + self.noise * torch.randn_like(mean)
-
-    def sample_joint(self, n: int, n_obs: int = 1, device=None) -> tuple[Tensor, Tensor, Tensor]:
-        theta = self.sample_prior(n, device)
-        eps = self.sample_design(n, n_obs, device)
-        return theta, eps, self.simulate(theta, eps)
 
     # ---- ground truth -------------------------------------------------------------------
     def log_likelihood(self, theta: Tensor, eps: Tensor, y: Tensor) -> Tensor:
