@@ -20,6 +20,10 @@ Guidance
     by regressing w onto  u_t - v_prior(theta_t, t)  on joint samples (theta_1, eps, y), with u_t the conditional
     target velocity above and v_prior the frozen, trained prior velocity (flow matching for the posterior field
     v_prior + w). Sampling uses  v_post = v_prior + w.
+
+Direct posterior
+    ``PosteriorFlowModel`` learns the posterior velocity v_t(x | y, eps) itself, without a prior flow, by regressing
+    it onto u_t on the same joint samples.
 """
 
 from __future__ import annotations
@@ -117,6 +121,10 @@ class LikelihoodGuidanceModel(nn.Module):
     shapes (B, d), (B, n, de), (B, n, dy).
 
     ``parametrization``: "w" - the network outputs w directly; "h" - it outputs h and w = c_t * h.
+    ``loss_weight``: weight of the squared error at flow time t: "none" - 1; "t_squared" - t^2, i.e. the loss
+    |t (u_t - v_prior) - c_t g|^2 for the likelihood score g = t w / c_t (= t h); "t_over_c" - t / c_t = 1 / b_t, with
+    b_t the factor of the score in the velocity, v_t(x) = (x + c_t s_t(x)) / t. The last grows without bound as
+    t -> 1; ``weight_cap`` limits the weight from above (None: no limit).
     """
 
     def __init__(
@@ -127,8 +135,14 @@ class LikelihoodGuidanceModel(nn.Module):
         time_embed_dim: int = 64,
         parametrization: str = "w",
         activation: str = "silu",
+        loss_weight: str = "none",
+        weight_cap: float | None = None,
     ):
         super().__init__()
+        if loss_weight not in ("none", "t_squared", "t_over_c"):
+            raise ValueError(f"unknown loss_weight {loss_weight!r}")
+        self.loss_weight = loss_weight
+        self.weight_cap = weight_cap
         self.prior = prior.requires_grad_(False)
         self.encoder = encoder
         self.time_embed_dim = time_embed_dim
@@ -162,4 +176,78 @@ class LikelihoodGuidanceModel(nn.Module):
         with torch.no_grad():
             v_prior = self.prior(theta_t, t[:, 0])
         w = self(theta_t, t[:, 0], self.encoder(y, eps))
-        return F.mse_loss(w, u_t - v_prior)
+        if self.loss_weight == "none":
+            return F.mse_loss(w, u_t - v_prior)
+        weight = t**2 if self.loss_weight == "t_squared" else t / (lam**2 - lam_sp * t)  # t^2 or t / c_t, (B, 1)
+        if self.weight_cap is not None:
+            weight = weight.clamp(max=self.weight_cap)
+        return (weight * (w - (u_t - v_prior)) ** 2).mean()
+
+
+class PosteriorFlowModel(nn.Module):
+    """Flow matching model for the posterior p(theta | y, eps): learns its velocity v_t(x | y, eps) directly, with no
+    prior flow underneath (the counterpart of ``PriorFlowModel`` + ``LikelihoodGuidanceModel``).
+
+    The history {(y_i, eps_i)} enters through ``encoder`` (trained jointly). v is regressed onto the conditional
+    target velocity u_t on joint samples (theta, eps, y) ~ p(theta) p(y | theta, eps) of shapes (B, d), (B, n, de),
+    (B, n, dy). ``forward`` has the signature of the guidance model's.
+
+    ``parametrization``: "v" - the network outputs v directly; "c" - v = theta_t + c_t * net, which is exact at t = 1
+    for any network (every velocity field of this path equals theta_t there when lambda_1 = 0).
+    ``loss_weight``, ``weight_cap``: as in ``LikelihoodGuidanceModel``.
+    """
+
+    def __init__(
+        self,
+        dim: int,
+        encoder: HistoryEncoder,
+        hidden_dims: list[int] = (256, 256, 256),
+        time_embed_dim: int = 64,
+        sigma_min: float = 0.0,
+        sigma: float = 0.0,
+        parametrization: str = "v",
+        activation: str = "silu",
+        loss_weight: str = "none",
+        weight_cap: float | None = None,
+    ):
+        super().__init__()
+        if parametrization not in ("v", "c"):
+            raise ValueError(f"unknown parametrization {parametrization!r}")
+        if loss_weight not in ("none", "t_squared", "t_over_c"):
+            raise ValueError(f"unknown loss_weight {loss_weight!r}")
+        self.dim = dim
+        self.encoder = encoder
+        self.time_embed_dim = time_embed_dim
+        self.sigma_min = sigma_min
+        self.sigma = sigma
+        self.parametrization = parametrization
+        self.loss_weight = loss_weight
+        self.weight_cap = weight_cap
+        self.net = MLP(dim + time_embed_dim + encoder.out_dim, list(hidden_dims), dim, activation)
+
+    lambda_t = PriorFlowModel.lambda_t
+    lambda_sp_t = PriorFlowModel.lambda_sp_t
+
+    def forward(self, theta_t: Tensor, t: Tensor, history: Tensor) -> Tensor:
+        """Posterior velocity -> (B, d); ``history`` = encoder(y, eps), shape (B, out_dim)."""
+        out = self.net(torch.cat([theta_t, timestep_embedding(t, self.time_embed_dim), history], dim=-1))
+        if self.parametrization == "c":
+            t_ = t[:, None]
+            out = theta_t + (self.lambda_t(t_) ** 2 - self.lambda_sp_t(t_) * t_) * out
+        return out
+
+    def shared_step(self, batch: tuple[Tensor, Tensor, Tensor]) -> Tensor:
+        theta1, eps, y = batch
+        theta0 = torch.randn_like(theta1)
+        t = torch.rand(theta1.shape[0], 1, device=theta1.device)
+        lam, lam_sp = self.lambda_t(t), self.lambda_sp_t(t)
+        theta_t = t * theta1 + lam * theta0
+        u_t = theta1 + lam_sp / lam * theta0
+
+        v = self(theta_t, t[:, 0], self.encoder(y, eps))
+        if self.loss_weight == "none":
+            return F.mse_loss(v, u_t)
+        weight = t**2 if self.loss_weight == "t_squared" else t / (lam**2 - lam_sp * t)  # t^2 or t / c_t, (B, 1)
+        if self.weight_cap is not None:
+            weight = weight.clamp(max=self.weight_cap)
+        return (weight * (v - u_t) ** 2).mean()

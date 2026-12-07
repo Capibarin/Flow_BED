@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from flow_bed.models import LikelihoodGuidanceModel, PriorFlowModel
+from flow_bed.models import LikelihoodGuidanceModel, PosteriorFlowModel, PriorFlowModel
 from flow_bed.models.flow_matching import LEGACY_ACTIVATION
 from flow_bed.models.history_encoder import HistoryEncoder, SelfAttentionHistoryEncoder
 from flow_bed.models.policy import Policy
@@ -48,6 +48,16 @@ def build_guidance(cfg: dict, sim: LocationFinding, prior: PriorFlowModel) -> Li
     return LikelihoodGuidanceModel(
         prior, build_encoder(cfg, sim), hidden_dims=hidden_dims, parametrization=cfg.get("param", "w"),
         activation=cfg.get("activation", LEGACY_ACTIVATION),
+        loss_weight=cfg.get("loss_weight", "none"), weight_cap=cfg.get("weight_cap"),
+    )
+
+
+def build_posterior(cfg: dict, sim: LocationFinding) -> PosteriorFlowModel:
+    """History encoder + direct posterior flow (train_lf_flow.py --direct-posterior) from a config dict."""
+    return PosteriorFlowModel(
+        sim.dim, build_encoder(cfg, sim), hidden_dims=cfg.get("guidance_hidden_dims") or cfg["hidden_dims"],
+        parametrization=cfg.get("posterior_param", "v"), activation=cfg.get("activation", LEGACY_ACTIVATION),
+        loss_weight=cfg.get("loss_weight", "none"), weight_cap=cfg.get("weight_cap"),
     )
 
 
