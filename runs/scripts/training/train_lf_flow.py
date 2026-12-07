@@ -11,6 +11,11 @@ random seed is reset before the guidance is built, so the guidance does not depe
 --prior-only trains the prior alone and saves it (config + prior) to --out, for a later --init-prior.
 --sigma and --m set the outcome model y ~ N(log(b + sum_k a / (m + |xi - theta_k|^2)), sigma^2) (stored in the config;
 the policy scripts take it from the flow's checkpoint, see build_sim).
+--loss-weight weights the guidance's squared error at flow time t with t^2 (t_squared) or t / c_t (t_over_c), see
+LikelihoodGuidanceModel; --weight-cap limits the weight from above.
+--direct-posterior trains instead a posterior flow without a prior (PosteriorFlowModel: the history encoder and one
+network for the posterior velocity, with the guidance's architecture and schedule) and saves config + "posterior";
+--posterior-param sets its output parametrisation, --loss-weight and --weight-cap apply to it as well.
 --ckpt-every n also saves the model to --out every n epochs of the guidance's training.
 --config file.yaml sets the defaults of these arguments (see runs/configs/lf and flow_bed.config).
 The policy is trained afterwards with runs/scripts/training/train_lf_policy.py or runs/scripts/training/train_lf_joint.py.
@@ -26,7 +31,7 @@ from pathlib import Path
 import torch
 
 from flow_bed.config import parse_args
-from flow_bed.lf.builders import build_guidance, build_sim
+from flow_bed.lf.builders import build_guidance, build_posterior, build_sim
 from flow_bed.lf.training import q_max_at, train
 from flow_bed.models import PriorFlowModel
 from flow_bed.models.flow_matching import LEGACY_ACTIVATION
@@ -40,6 +45,9 @@ def main() -> None:
     p.add_argument("--prior-epochs", type=int, default=None, help="epochs for the prior (default: --epochs)")
     p.add_argument("--normalize-y", action="store_true", help="standardise y in the history encoder")
     p.add_argument("--param", choices=["w", "h"], default="w", help="guidance output parametrisation")
+    p.add_argument("--loss-weight", choices=["none", "t_squared", "t_over_c"], default="none",
+                   help="weight of the guidance's squared error at flow time t: 1, t^2 or t / c_t")
+    p.add_argument("--weight-cap", type=float, default=None, help="upper limit of that weight (default: none)")
     p.add_argument("--steps-per-epoch", type=int, default=781, help="200k samples / batch 256")
     p.add_argument("--batch", type=int, default=256)
     p.add_argument("--lr", type=float, default=1e-3)
@@ -59,6 +67,10 @@ def main() -> None:
     p.add_argument("--init-prior", type=Path, default=None,
                    help="use the frozen prior of this checkpoint instead of training one (see above)")
     p.add_argument("--prior-only", action="store_true", help="train and save the prior alone (see above)")
+    p.add_argument("--direct-posterior", action="store_true",
+                   help="train the posterior velocity directly, without a prior flow (see above)")
+    p.add_argument("--posterior-param", choices=["v", "c"], default="v",
+                   help="output of the direct posterior: v, or theta_t + c_t * net (c)")
     p.add_argument("--out", type=Path, default=Path("checkpoints/lf_flow.pt"))
     p.add_argument("--ckpt-every", type=int, default=None,
                    help="also save the model to --out every this many epochs of the guidance's training")
@@ -67,6 +79,8 @@ def main() -> None:
     args = parse_args(p)
     if args.prior_only and args.init_prior is not None:
         p.error("--prior-only trains a prior; it cannot start from --init-prior")
+    if args.direct_posterior and (args.prior_only or args.init_prior is not None):
+        p.error("--direct-posterior has no prior: it cannot be combined with --prior-only or --init-prior")
     cfg = {**vars(args), "out": str(args.out), "init_prior": str(args.init_prior)}
 
     torch.manual_seed(args.seed)
@@ -78,6 +92,27 @@ def main() -> None:
         print(f"y standardisation: loc {cfg['y_loc']:.3f}  scale {cfg['y_scale']:.3f}", flush=True)
     total = args.epochs * args.steps_per_epoch
     warmup = int(0.002 * total)
+
+    if args.direct_posterior:
+        posterior = build_posterior(cfg, sim).to(dev)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+
+        def save_posterior(epoch):
+            torch.save({"config": cfg, "posterior": posterior.state_dict(), "epoch": epoch}, args.out)
+
+        def posterior_loss(step):
+            q = int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, warmup) + 1, ()))
+            return posterior.shared_step(sim.sample_joint(args.batch, q, dev))
+
+        def on_posterior_epoch(epoch):
+            if args.ckpt_every and epoch % args.ckpt_every == 0 and epoch < args.epochs:
+                save_posterior(epoch)
+
+        train("posterior", list(posterior.parameters()), posterior_loss, total, args.lr, args.steps_per_epoch,
+              on_posterior_epoch)
+        save_posterior(args.epochs)
+        print(f"saved {args.out}")
+        return
 
     if args.init_prior is not None:
         ck = torch.load(args.init_prior, map_location=dev)

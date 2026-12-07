@@ -1,4 +1,5 @@
 #!/bin/bash
+#SBATCH --output=/home/icb/egor.antipov/Flow_BED/logs/%x_%j.out
 #SBATCH --job-name=lf_policy
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -7,7 +8,14 @@
 #SBATCH --output=logs/%x_%j.out
 # Location finding, stage 3: a policy on the frozen guidance of lf_guidance.sbatch. Submit from the repository root:
 #   RUN=sigma1 POLICY=detach POLICY_ARGS="--detach-policy-input" sbatch runs/sbatches/lf_policy.sbatch
+#   RUN=t2_e400 POLICY=sum_detach_invb POLICY_ARGS="--utility matching --flow-times 8 --detach-policy-input" \
+#       sbatch runs/sbatches/lf_policy.sbatch
+# The settings not given in POLICY_ARGS are those of runs/configs/lf/policy_div.yaml.
 set -e
+
+source $HOME/miniconda3/etc/profile.d/conda.sh
+conda activate flow-bed
+cd $HOME/Flow_BED
 
 RUN=${RUN:-lf_attn}            # the guidance is checkpoints/runs/$RUN/guidance.pt
 POLICY=${POLICY:-policy}       # name of the policy checkpoint

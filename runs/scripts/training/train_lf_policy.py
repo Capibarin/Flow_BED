@@ -3,7 +3,7 @@
 The policy shares the guidance model's (frozen) history encoder and only its head is trained; with --own-encoder it has
 a separate, freshly initialised history encoder that is trained with the head. Settings:
 400 epochs x 781 steps, Adam with a one-cycle schedule (max lr 1e-4), gradient clipping at 5, and
-q ~ U{q_min, ..., q_max} adaptive steps per batch. Both utilities target EIG = E[log p(theta | h)] - E[log p(theta)]:
+q ~ U{q_min, ..., q_max} adaptive steps per batch. The utilities target EIG = E[log p(theta | h)] - E[log p(theta)]:
 
 --utility divergence  EIG = -E[div_x w(x, tau, h)] at x = tau * theta + lambda_tau * theta_0, tau ~ U[0, 1]
                       (the posterior flow contracts more than the prior flow). One tau
@@ -12,7 +12,18 @@ q ~ U{q_min, ..., q_max} adaptive steps per batch. Both utilities target EIG = E
                       probe per sample, also shared by all steps).
 --utility density     E[log q(theta | h_{1:q})] at the end of the rollout (Barber-Agakov lower bound on EIG), with
                       log q from the guided flow ODE (dopri5 by default, Hutchinson divergence by default, autograd).
---policy-term final   (divergence utility) the final term div w(x, tau, h_{1:q}) alone, with q = q_max (= Q after the
+--utility matching    the flow-matching error of the frozen guidance on the policy's histories: the policy minimises
+                      E[weight_tau |r - w(x, tau, h)|^2] with r = u_tau - v_prior(x, tau), u_tau the conditional
+                      velocity at x = tau * theta + lambda_tau * theta_0. With --match-weight inv_b the weight is
+                      1 / b_tau = tau / c_tau, and EIG >= E[1/b_tau (|r|^2 - |r - w|^2)], whose first term does not
+                      depend on the designs; the loss is that bound's negative without its first term (the same
+                      gradients as 1/b_tau |r - w|^2, and finite at tau -> 1), i.e. 1/b_tau (|w|^2 - 2 r . w).
+                      --match-weight none: the plain |r - w|^2. --flow-times M: M values of tau per sample,
+                      stratified over (0, 1), with their own theta_0, shared by all steps of the rollout.
+                      --policy-term as for the divergence utility. With --detach-policy-input and the attention
+                      encoder, the histories of the policy's inputs are encoded without a graph and those of the
+                      loss in one batched call after the rollout (the same loss and gradients, about 1.4x faster).
+--policy-term final   (divergence and matching utilities) the final term div w(x, tau, h_{1:q}) alone, with q = q_max (= Q after the
                       warm-up) instead of a random q: -EIG of the whole rollout. The sum counts the information of
                       experiment s (q - s + 1) times and favours early information.
 --policy-term final_random  the final term alone, like final, but with q ~ U{q_min, ..., q_max} as for sum: experiment
@@ -60,10 +71,26 @@ from flow_bed.models.posterior_sampler import exact_divergence, hutchinson_diver
 
 RHO_FLOOR = 0.05  # --tau-density: weight of the uniform part of the sampling density
 
+
+def prefix_pools(encoder, tokens: torch.Tensor) -> torch.Tensor:
+    """encoder.pool of every prefix of ``tokens`` (B, q, e) in one call of the attention layers (padding mask):
+    (q B, e + 1), ordered by prefix length 1..q and then by sample."""
+    B, q, _ = tokens.shape
+    idx = torch.arange(q, device=tokens.device)
+    pad = (idx[None, :] > idx[:, None]).repeat_interleave(B, 0)  # (q B, q): tokens beyond the prefix
+    out = encoder.attention(tokens.repeat(q, 1, 1), src_key_padding_mask=pad)
+    n = (idx + 1).repeat_interleave(B)[:, None]
+    pooled = (out * (~pad)[..., None]).sum(1) / n
+    return torch.cat([pooled, torch.log1p(n.to(pooled.dtype))], dim=-1)
+
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--flow-ckpt", type=Path, default=Path("checkpoints/lf_flow.pt"))
-    p.add_argument("--utility", choices=["divergence", "density"], default="divergence")
+    p.add_argument("--utility", choices=["divergence", "density", "matching"], default="divergence")
+    p.add_argument("--match-weight", choices=["inv_b", "none"], default="inv_b",
+                   help="matching utility: weight 1 / b_tau = tau / c_tau of the squared error, or none")
+    p.add_argument("--flow-times", type=int, default=1,
+                   help="matching utility: flow times per sample, stratified over (0, 1)")
     p.add_argument("--Q", type=int, default=30, help="number of adaptive steps (time horizon)")
     p.add_argument("--q-min", type=int, default=2)
     p.add_argument("--epochs", type=int, default=400)
@@ -115,8 +142,8 @@ def main() -> None:
     if args.own_encoder and args.detach_policy_input:
         p.error("--detach-policy-input would leave the policy's own encoder untrained")
     if args.greedy:
-        if args.utility != "divergence" or args.policy_term != "sum" or args.own_encoder:
-            p.error("--greedy needs --utility divergence, --policy-term sum and the flow's encoder")
+        if args.utility == "density" or args.policy_term != "sum" or args.own_encoder:
+            p.error("--greedy needs --utility divergence or matching, --policy-term sum and the flow's encoder")
         args.detach_policy_input = True  # else design t reaches later terms through the policy's next input
     tau_options = [args.tau_coarse is not None, args.tau_density is not None, args.tau_max < 1 or args.tau_anneal_frac > 0]
     if sum(tau_options) > 1:
@@ -208,6 +235,18 @@ def main() -> None:
             lam = prior.lambda_t(tau)[:, None]
             x = (tau[:, None] * theta + lam * torch.randn_like(theta)).requires_grad_(True)
             probe = torch.randn_like(theta)  # Hutchinson probe, shared by all steps
+        if args.utility == "matching":
+            # M flow times per sample, stratified, each with its own theta_0; shared by all steps of the rollout
+            M = args.flow_times
+            with torch.no_grad():
+                tau_m = (torch.arange(M, device=dev)[:, None] + torch.rand(M, args.batch, device=dev)) / M
+                tau_m = tau_m.clamp(max=1 - 1e-6).reshape(-1, 1)  # (M B, 1)
+                theta_m = theta.repeat(M, 1)
+                theta0 = torch.randn_like(theta_m)
+                lam, lam_sp = prior.lambda_t(tau_m), prior.lambda_sp_t(tau_m)
+                x_m = tau_m * theta_m + lam * theta0
+                r = theta_m + lam_sp / lam * theta0 - prior(x_m, tau_m[:, 0])  # u_tau - v_prior
+                inv_b = tau_m / (lam**2 - lam_sp * tau_m)
         # phi of every observation is computed once and stored (encoder.tokens), and the stored tokens are pooled at
         # every step: tok_f for the flow's encoder, tok_o for the policy's own encoder (--own-encoder)
         enc_f, enc_o = guidance.encoder, (policy.encoder if args.own_encoder else None)
@@ -215,11 +254,21 @@ def main() -> None:
         h_f = enc_f.pool(theta.new_zeros(args.batch, 0, enc_f.embed_dim))  # empty history
         h_o = enc_o.pool(theta.new_zeros(args.batch, 0, enc_o.embed_dim)) if enc_o is not None else None
         loss = 0.0
+        # matching utility with a detached policy input: the policy's inputs need no graph, and the histories of the
+        # loss are encoded after the rollout in one call
+        batched = (args.utility == "matching" and args.detach_policy_input and not args.greedy and enc_o is None
+                   and hasattr(enc_f, "attention"))
         for t in range(q):
             h_in = h_o if enc_o is not None else (h_f.detach() if args.detach_policy_input else h_f)
             xi = policy.design(h_in)[:, None]  # next design (B, 1, dx), from the history so far
             y_new = sim.simulate(theta, xi)  # reparametrised: gradients reach the design
             tok = enc_f.tokens(y_new, xi)
+            if batched:
+                tok_f.append(tok)
+                if t < q - 1:
+                    with torch.no_grad():
+                        h_f = enc_f.pool(torch.cat([a.detach() for a in tok_f], dim=1))
+                continue
             h_f = enc_f.pool(torch.cat(tok_f + [tok], dim=1))
             tok_f.append(tok.detach() if args.greedy else tok)  # greedy: later terms do not reach this design
             if enc_o is not None:
@@ -232,6 +281,25 @@ def main() -> None:
                 else:
                     div = hutchinson_divergence(w, x, probe, create_graph=True)
                 loss = loss + div.mean()
+            if args.utility == "matching" and (args.policy_term == "sum" or t == q - 1):
+                w = guidance(x_m, tau_m[:, 0], h_f.repeat(args.flow_times, 1))
+                if args.match_weight == "inv_b":
+                    loss = loss + (inv_b * (w**2 - 2 * r * w)).sum(-1).mean()  # - bound + its design-free term
+                else:
+                    loss = loss + ((r - w) ** 2).sum(-1).mean()
+        if batched:
+            n_h = q if args.policy_term == "sum" else 1  # histories in the loss: every prefix, or the whole rollout
+            tok_all = torch.cat(tok_f, dim=1)
+            h_all = prefix_pools(enc_f, tok_all) if n_h > 1 else enc_f.pool(tok_all)  # (n_h B, out_dim)
+            h_all = h_all.reshape(n_h, 1, args.batch, -1).expand(-1, args.flow_times, -1, -1).reshape(
+                n_h * args.flow_times * args.batch, -1)
+            w = guidance(x_m.repeat(n_h, 1), tau_m[:, 0].repeat(n_h), h_all)
+            r_all = r.repeat(n_h, 1)
+            if args.match_weight == "inv_b":
+                err = (inv_b.repeat(n_h, 1) * (w**2 - 2 * r_all * w)).sum(-1)
+            else:
+                err = ((r_all - w) ** 2).sum(-1)
+            loss = err.reshape(n_h, -1).mean(1).sum()
         if args.utility == "density":
             nfe[0] = 0
             loss = -sampler.log_prob(theta, h_f).mean()

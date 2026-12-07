@@ -1,4 +1,5 @@
 #!/bin/bash
+#SBATCH --output=/home/icb/egor.antipov/Flow_BED/logs/%x_%j.out
 #SBATCH --job-name=lf_guidance
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -8,6 +9,10 @@
 # Location finding, stage 2: encoder + guidance on the shared prior of lf_prior.sbatch. Submit from the repository root:
 #   RUN=sigma1 FLOW_ARGS="--sigma 1.0" sbatch runs/sbatches/lf_guidance.sbatch
 set -e
+
+source $HOME/miniconda3/etc/profile.d/conda.sh
+conda activate flow-bed
+cd $HOME/Flow_BED
 
 RUN=${RUN:-lf_attn}            # checkpoints go to checkpoints/runs/$RUN
 FLOW_ARGS=${FLOW_ARGS:-}       # extra arguments, e.g. --sigma 1.0 --m 1e-3

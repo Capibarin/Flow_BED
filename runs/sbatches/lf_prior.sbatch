@@ -1,4 +1,5 @@
 #!/bin/bash
+#SBATCH --output=/home/icb/egor.antipov/Flow_BED/logs/%x_%j.out
 #SBATCH --job-name=lf_prior
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
@@ -8,6 +9,10 @@
 # Location finding, stage 1: the prior flow (theta ~ N(0, I), so one prior serves every sigma and m).
 # Submit from the repository root (mkdir -p logs first):  sbatch runs/sbatches/lf_prior.sbatch
 set -e
+
+source $HOME/miniconda3/etc/profile.d/conda.sh
+conda activate flow-bed
+cd $HOME/Flow_BED
 
 OUT=checkpoints/runs/prior
 mkdir -p $OUT

@@ -1,27 +1,36 @@
 #!/bin/bash
-# Grid: m = 1e-2, sigma in {0.5, 1, 2} x 4 policy variants, each policy evaluated. Submits every job at once; each
-# starts when its input exists (one prior -> a guidance per sigma -> its policies -> their evaluations).
+# Grid: guidance trained with the t^2-weighted loss for 400, 800 and 1600 epochs x 8 policies with the matching
+# utility (4 policy terms x weight 1/b_t or none) = 24 policies. Submits every job at once; each starts when its
+# input exists (one prior -> a guidance per training length -> its policies). Training only: the checkpoints are in
+# checkpoints/runs/prior and checkpoints/runs/t2_e<epochs>, to be evaluated afterwards (lf_eval.sbatch or
+# runs/scripts/evaluation). Seeds: prior 42 (prior.yaml), guidance 1 (flow_attn.yaml), policies 43.
 # From the repository root:  bash runs/sbatches/lf_grid.sh
 set -e
 
-M=1e-2
-SIGMAS="0.5 1 2"
-declare -A VARIANTS=(
-  [sum_detach]="--detach-policy-input"
-  [sum]=""
-  [finalrandq]="--policy-term final_random"
-  [greedy]="--greedy"
+EPOCHS="400 800 1600"
+FLOW_ARGS="--loss-weight t_squared --q-min 1 --seed 1"
+POLICY_COMMON="--utility matching --flow-times 8 --q-min 2 --seed 43"
+declare -A TERMS=(
+  [sum_detach]="--policy-term sum --detach-policy-input"
+  [sum]="--policy-term sum"
+  [final30]="--policy-term final --detach-policy-input --Q 30"
+  [final10]="--policy-term final --detach-policy-input --Q 10"
+)
+declare -A WEIGHTS=(
+  [invb]="--match-weight inv_b"
+  [none]="--match-weight none"
 )
 
 mkdir -p logs
 prior=$(sbatch --parsable runs/sbatches/lf_prior.sbatch)
-for s in $SIGMAS; do
-  RUN=m${M}_sigma$s
-  guidance=$(RUN=$RUN FLOW_ARGS="--sigma $s --m $M" \
+for e in $EPOCHS; do
+  RUN=t2_e$e
+  guidance=$(RUN=$RUN FLOW_ARGS="$FLOW_ARGS --epochs $e" \
     sbatch --parsable --dependency=afterok:$prior runs/sbatches/lf_guidance.sbatch)
-  for v in "${!VARIANTS[@]}"; do
-    policy=$(RUN=$RUN POLICY=$v POLICY_ARGS="${VARIANTS[$v]}" \
-      sbatch --parsable --dependency=afterok:$guidance runs/sbatches/lf_policy.sbatch)
-    RUN=$RUN POLICY=$v sbatch --dependency=afterok:$policy runs/sbatches/lf_eval.sbatch
+  for t in "${!TERMS[@]}"; do
+    for w in "${!WEIGHTS[@]}"; do
+      RUN=$RUN POLICY=${t}_$w POLICY_ARGS="$POLICY_COMMON ${TERMS[$t]} ${WEIGHTS[$w]}" \
+        sbatch --dependency=afterok:$guidance runs/sbatches/lf_policy.sbatch
+    done
   done
 done
