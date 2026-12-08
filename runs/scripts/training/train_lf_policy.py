@@ -18,7 +18,8 @@ q ~ U{q_min, ..., q_max} adaptive steps per batch. The utilities target EIG = E[
                       1 / b_tau = tau / c_tau, and EIG >= E[1/b_tau (|r|^2 - |r - w|^2)], whose first term does not
                       depend on the designs; the loss is that bound's negative without its first term (the same
                       gradients as 1/b_tau |r - w|^2, and finite at tau -> 1), i.e. 1/b_tau (|w|^2 - 2 r . w).
-                      --match-weight none: the plain |r - w|^2. --flow-times M: M values of tau per sample,
+                      --match-weight none: the plain |r - w|^2; t_squared: tau^2 |r - w|^2, the weight of the
+                      guidance's --loss-weight t_squared. --flow-times M: M values of tau per sample,
                       stratified over (0, 1), with their own theta_0, shared by all steps of the rollout.
                       --policy-term as for the divergence utility. With --detach-policy-input and the attention
                       encoder, the histories of the policy's inputs are encoded without a graph and those of the
@@ -87,8 +88,8 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--flow-ckpt", type=Path, default=Path("checkpoints/lf_flow.pt"))
     p.add_argument("--utility", choices=["divergence", "density", "matching"], default="divergence")
-    p.add_argument("--match-weight", choices=["inv_b", "none"], default="inv_b",
-                   help="matching utility: weight 1 / b_tau = tau / c_tau of the squared error, or none")
+    p.add_argument("--match-weight", choices=["inv_b", "none", "t_squared"], default="inv_b",
+                   help="matching utility: weight 1 / b_tau = tau / c_tau of the squared error, none, or tau^2")
     p.add_argument("--flow-times", type=int, default=1,
                    help="matching utility: flow times per sample, stratified over (0, 1)")
     p.add_argument("--Q", type=int, default=30, help="number of adaptive steps (time horizon)")
@@ -247,6 +248,7 @@ def main() -> None:
                 x_m = tau_m * theta_m + lam * theta0
                 r = theta_m + lam_sp / lam * theta0 - prior(x_m, tau_m[:, 0])  # u_tau - v_prior
                 inv_b = tau_m / (lam**2 - lam_sp * tau_m)
+                wt = tau_m**2 if args.match_weight == "t_squared" else torch.ones_like(tau_m)
         # phi of every observation is computed once and stored (encoder.tokens), and the stored tokens are pooled at
         # every step: tok_f for the flow's encoder, tok_o for the policy's own encoder (--own-encoder)
         enc_f, enc_o = guidance.encoder, (policy.encoder if args.own_encoder else None)
@@ -286,7 +288,7 @@ def main() -> None:
                 if args.match_weight == "inv_b":
                     loss = loss + (inv_b * (w**2 - 2 * r * w)).sum(-1).mean()  # - bound + its design-free term
                 else:
-                    loss = loss + ((r - w) ** 2).sum(-1).mean()
+                    loss = loss + (wt * (r - w) ** 2).sum(-1).mean()
         if batched:
             n_h = q if args.policy_term == "sum" else 1  # histories in the loss: every prefix, or the whole rollout
             tok_all = torch.cat(tok_f, dim=1)
@@ -298,7 +300,7 @@ def main() -> None:
             if args.match_weight == "inv_b":
                 err = (inv_b.repeat(n_h, 1) * (w**2 - 2 * r_all * w)).sum(-1)
             else:
-                err = ((r_all - w) ** 2).sum(-1)
+                err = (wt.repeat(n_h, 1) * (r_all - w) ** 2).sum(-1)
             loss = err.reshape(n_h, -1).mean(1).sum()
         if args.utility == "density":
             nfe[0] = 0
