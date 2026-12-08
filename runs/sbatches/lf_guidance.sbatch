@@ -1,10 +1,13 @@
 #!/bin/bash
 #SBATCH --output=/home/icb/egor.antipov/Flow_BED/logs/%x_%j.out
 #SBATCH --job-name=lf_guidance
+#SBATCH --partition=gpu_p
+#SBATCH --qos=gpu_normal
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
+#SBATCH --mem=100G
 #SBATCH --time=24:00:00
+#SBATCH --constraint="a100_80gb|h100_80gb"
 #SBATCH --output=logs/%x_%j.out
 # Location finding, stage 2: encoder + guidance on the shared prior of lf_prior.sbatch. Submit from the repository root:
 #   RUN=sigma1 FLOW_ARGS="--sigma 1.0" sbatch runs/sbatches/lf_guidance.sbatch

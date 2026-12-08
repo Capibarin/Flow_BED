@@ -11,6 +11,8 @@ random seed is reset before the guidance is built, so the guidance does not depe
 --prior-only trains the prior alone and saves it (config + prior) to --out, for a later --init-prior.
 --sigma and --m set the outcome model y ~ N(log(b + sum_k a / (m + |xi - theta_k|^2)), sigma^2) (stored in the config;
 the policy scripts take it from the flow's checkpoint, see build_sim).
+--fixed-q trains the guidance on histories of exactly Q observations (no random q and no ramp), for a posterior that
+is only needed at the full horizon; shorter histories are then outside its training.
 --loss-weight weights the guidance's squared error at flow time t with t^2 (t_squared) or t / c_t (t_over_c), see
 LikelihoodGuidanceModel; --weight-cap limits the weight from above.
 --direct-posterior trains instead a posterior flow without a prior (PosteriorFlowModel: the history encoder and one
@@ -41,6 +43,8 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--Q", type=int, default=30, help="maximum number of observations (time horizon)")
     p.add_argument("--q-min", type=int, default=2)
+    p.add_argument("--fixed-q", action="store_true",
+                   help="every batch has exactly Q observations instead of q ~ U{q_min, ..., q_max}")
     p.add_argument("--epochs", type=int, default=50)
     p.add_argument("--prior-epochs", type=int, default=None, help="epochs for the prior (default: --epochs)")
     p.add_argument("--normalize-y", action="store_true", help="standardise y in the history encoder")
@@ -93,6 +97,11 @@ def main() -> None:
     total = args.epochs * args.steps_per_epoch
     warmup = int(0.002 * total)
 
+    def sample_q(step):
+        if args.fixed_q:
+            return args.Q
+        return int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, warmup) + 1, ()))
+
     if args.direct_posterior:
         posterior = build_posterior(cfg, sim).to(dev)
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -101,8 +110,7 @@ def main() -> None:
             torch.save({"config": cfg, "posterior": posterior.state_dict(), "epoch": epoch}, args.out)
 
         def posterior_loss(step):
-            q = int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, warmup) + 1, ()))
-            return posterior.shared_step(sim.sample_joint(args.batch, q, dev))
+            return posterior.shared_step(sim.sample_joint(args.batch, sample_q(step), dev))
 
         def on_posterior_epoch(epoch):
             if args.ckpt_every and epoch % args.ckpt_every == 0 and epoch < args.epochs:
@@ -144,8 +152,7 @@ def main() -> None:
                    args.out)
 
     def guidance_loss(step):
-        q = int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, warmup) + 1, ()))
-        return guidance.shared_step(sim.sample_joint(args.batch, q, dev))
+        return guidance.shared_step(sim.sample_joint(args.batch, sample_q(step), dev))
 
     def on_epoch(epoch):
         if args.ckpt_every and epoch % args.ckpt_every == 0 and epoch < args.epochs:

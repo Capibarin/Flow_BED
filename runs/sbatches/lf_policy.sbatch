@@ -1,10 +1,13 @@
 #!/bin/bash
 #SBATCH --output=/home/icb/egor.antipov/Flow_BED/logs/%x_%j.out
 #SBATCH --job-name=lf_policy
+#SBATCH --partition=gpu_p
+#SBATCH --qos=gpu_normal
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=32G
-#SBATCH --time=48:00:00
+#SBATCH --mem=100G
+#SBATCH --time=24:00:00
+#SBATCH --constraint="a100_80gb|h100_80gb"
 #SBATCH --output=logs/%x_%j.out
 # Location finding, stage 3: a policy on the frozen guidance of lf_guidance.sbatch. Submit from the repository root:
 #   RUN=sigma1 POLICY=detach POLICY_ARGS="--detach-policy-input" sbatch runs/sbatches/lf_policy.sbatch
