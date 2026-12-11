@@ -1,11 +1,12 @@
 #!/bin/bash
+#SBATCH --output=/home/icb/egor.antipov/Flow_BED/logs/%x_%j.out
 #SBATCH --job-name=lf_policy_pair
 #SBATCH --partition=gpu_p
 #SBATCH --qos=gpu_normal
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=100G
-#SBATCH --time=48:00:00
+#SBATCH --time=24:00:00
 #SBATCH --constraint="a100_80gb|h100_80gb"
 #SBATCH --output=logs/%x_%j.out
 # Location finding, stage 3: two policies on one GPU, each as in lf_policy.sbatch (for trainings that leave most of
