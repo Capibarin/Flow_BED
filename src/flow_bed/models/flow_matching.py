@@ -124,7 +124,15 @@ class LikelihoodGuidanceModel(nn.Module):
     ``loss_weight``: weight of the squared error at flow time t: "none" - 1; "t_squared" - t^2, i.e. the loss
     |t (u_t - v_prior) - c_t g|^2 for the likelihood score g = t w / c_t (= t h); "t_over_c" - t / c_t = 1 / b_t, with
     b_t the factor of the score in the velocity, v_t(x) = (x + c_t s_t(x)) / t. The last grows without bound as
-    t -> 1; ``weight_cap`` limits the weight from above (None: no limit).
+    t -> 1; ``weight_cap`` limits the weight from above (None: no limit). "t_over_c_expanded" - the same weight
+    written out for w = c_t h, with h the network output of the "h" parametrisation and r = u_t - v_prior:
+        (t / c_t) |r - c_t h|^2 = t |r - h|^2 - t (1 - c_t) |h|^2 + t |r|^2 (1 / c_t - 1),
+    without the last term, which does not depend on the network and is the only one that grows without bound as
+    t -> 1 (same gradients as "t_over_c" without a cap; the loss can be negative). Needs the "h" parametrisation
+    and no ``weight_cap``.
+    ``flow_times``: number of flow times per history in the loss. 1 - one t ~ U(0, 1) per history; K > 1 - K flow
+    times per history, one in each of the K equal slices of [0, 1), each with its own noise sample (the encoder runs
+    once per history, the guidance network K times).
     """
 
     def __init__(
@@ -137,12 +145,16 @@ class LikelihoodGuidanceModel(nn.Module):
         activation: str = "silu",
         loss_weight: str = "none",
         weight_cap: float | None = None,
+        flow_times: int = 1,
     ):
         super().__init__()
-        if loss_weight not in ("none", "t_squared", "t_over_c"):
+        if loss_weight not in ("none", "t_squared", "t_over_c", "t_over_c_expanded"):
             raise ValueError(f"unknown loss_weight {loss_weight!r}")
+        if loss_weight == "t_over_c_expanded" and (parametrization != "h" or weight_cap is not None):
+            raise ValueError("loss_weight 't_over_c_expanded' needs parametrization 'h' and no weight_cap")
         self.loss_weight = loss_weight
         self.weight_cap = weight_cap
+        self.flow_times = flow_times
         self.prior = prior.requires_grad_(False)
         self.encoder = encoder
         self.time_embed_dim = time_embed_dim
@@ -167,15 +179,27 @@ class LikelihoodGuidanceModel(nn.Module):
 
     def shared_step(self, batch: tuple[Tensor, Tensor, Tensor]) -> Tensor:
         theta1, eps, y = batch
+        K, B = self.flow_times, theta1.shape[0]
+        if K > 1:
+            theta1 = theta1.repeat_interleave(K, 0)  # (B * K, d): each history K times
         theta0 = torch.randn_like(theta1)
         t = torch.rand(theta1.shape[0], 1, device=theta1.device)
+        if K > 1:  # the k-th copy of a history gets a flow time in [k / K, (k + 1) / K), kept below 1 (lambda_1 = 0)
+            t = ((torch.arange(K, device=t.device).repeat(B)[:, None] + t) / K).clamp(max=1 - 1e-6)
         lam, lam_sp = self.prior.lambda_t(t), self.prior.lambda_sp_t(t)
         theta_t = t * theta1 + lam * theta0
         u_t = theta1 + lam_sp / lam * theta0
 
         with torch.no_grad():
             v_prior = self.prior(theta_t, t[:, 0])
-        w = self(theta_t, t[:, 0], self.encoder(y, eps))
+        history = self.encoder(y, eps)
+        if K > 1:
+            history = history.repeat_interleave(K, 0)
+        if self.loss_weight == "t_over_c_expanded":
+            _, h = self.w_and_h(theta_t, t[:, 0], history)
+            r = u_t - v_prior
+            return (t * (r - h) ** 2 - t * (1 - (lam**2 - lam_sp * t)) * h**2).mean()
+        w = self(theta_t, t[:, 0], history)
         if self.loss_weight == "none":
             return F.mse_loss(w, u_t - v_prior)
         weight = t**2 if self.loss_weight == "t_squared" else t / (lam**2 - lam_sp * t)  # t^2 or t / c_t, (B, 1)
