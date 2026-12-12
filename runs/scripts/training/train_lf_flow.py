@@ -17,7 +17,8 @@ is only needed at the full horizon; shorter histories are then outside its train
 LikelihoodGuidanceModel; --weight-cap limits the weight from above. t_over_c_expanded is the t / c_t loss written
 out for the network output h (w = c_t h) without its network-independent term (guidance with --param h only).
 --flow-times K evaluates the guidance's loss at K flow times per history, one in each of K equal slices of [0, 1)
-(default 1: one uniform flow time per history; guidance only).
+(default 1: one uniform flow time per history; guidance only). --antithetic evaluates each of them at the noise
+sample theta_0 and at -theta_0 (guidance only).
 --direct-posterior trains instead a posterior flow without a prior (PosteriorFlowModel: the history encoder and one
 network for the posterior velocity, with the guidance's architecture and schedule) and saves config + "posterior";
 --posterior-param sets its output parametrisation, --loss-weight and --weight-cap apply to it as well.
@@ -58,6 +59,8 @@ def main() -> None:
     p.add_argument("--weight-cap", type=float, default=None, help="upper limit of that weight (default: none)")
     p.add_argument("--flow-times", type=int, default=1,
                    help="flow times per history in the guidance's loss: 1 - one uniform t; K > 1 - K stratified ones")
+    p.add_argument("--antithetic", action="store_true",
+                   help="guidance's loss at theta_0 and -theta_0 for every history and flow time")
     p.add_argument("--steps-per-epoch", type=int, default=781, help="200k samples / batch 256")
     p.add_argument("--batch", type=int, default=256)
     p.add_argument("--lr", type=float, default=1e-3)
@@ -91,8 +94,8 @@ def main() -> None:
         p.error("--prior-only trains a prior; it cannot start from --init-prior")
     if args.direct_posterior and (args.prior_only or args.init_prior is not None):
         p.error("--direct-posterior has no prior: it cannot be combined with --prior-only or --init-prior")
-    if args.direct_posterior and args.flow_times != 1:
-        p.error("--flow-times applies to the guidance only")
+    if args.direct_posterior and (args.flow_times != 1 or args.antithetic):
+        p.error("--flow-times and --antithetic apply to the guidance only")
     cfg = {**vars(args), "out": str(args.out), "init_prior": str(args.init_prior)}
 
     torch.manual_seed(args.seed)

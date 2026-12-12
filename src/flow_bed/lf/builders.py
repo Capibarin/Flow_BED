@@ -49,7 +49,7 @@ def build_guidance(cfg: dict, sim: LocationFinding, prior: PriorFlowModel) -> Li
         prior, build_encoder(cfg, sim), hidden_dims=hidden_dims, parametrization=cfg.get("param", "w"),
         activation=cfg.get("activation", LEGACY_ACTIVATION),
         loss_weight=cfg.get("loss_weight", "none"), weight_cap=cfg.get("weight_cap"),
-        flow_times=cfg.get("flow_times", 1),
+        flow_times=cfg.get("flow_times", 1), antithetic=cfg.get("antithetic", False),
     )
 
 

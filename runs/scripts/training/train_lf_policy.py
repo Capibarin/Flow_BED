@@ -21,6 +21,8 @@ q ~ U{q_min, ..., q_max} adaptive steps per batch. The utilities target EIG = E[
                       --match-weight none: the plain |r - w|^2; t_squared: tau^2 |r - w|^2, the weight of the
                       guidance's --loss-weight t_squared. --flow-times M: M values of tau per sample,
                       stratified over (0, 1), with their own theta_0, shared by all steps of the rollout.
+                      --antithetic: every sample and flow time at theta_0 and at -theta_0 (twice the guidance
+                      evaluations; same expectation).
                       --policy-term as for the divergence utility. With --detach-policy-input and the attention
                       encoder, the histories of the policy's inputs are encoded without a graph and those of the
                       loss in one batched call after the rollout (the same loss and gradients, about 1.4x faster).
@@ -92,6 +94,8 @@ def main() -> None:
                    help="matching utility: weight 1 / b_tau = tau / c_tau of the squared error, none, or tau^2")
     p.add_argument("--flow-times", type=int, default=1,
                    help="matching utility: flow times per sample, stratified over (0, 1)")
+    p.add_argument("--antithetic", action="store_true",
+                   help="matching utility: every sample and flow time at theta_0 and at -theta_0")
     p.add_argument("--Q", type=int, default=30, help="number of adaptive steps (time horizon)")
     p.add_argument("--q-min", type=int, default=2)
     p.add_argument("--epochs", type=int, default=400)
@@ -149,6 +153,8 @@ def main() -> None:
     tau_options = [args.tau_coarse is not None, args.tau_density is not None, args.tau_max < 1 or args.tau_anneal_frac > 0]
     if sum(tau_options) > 1:
         p.error("--tau-coarse, --tau-density and --tau-max / --tau-anneal-frac are mutually exclusive")
+    if args.antithetic and args.utility != "matching":
+        p.error("--antithetic needs --utility matching")
     if any(tau_options) and args.utility != "divergence":
         p.error("the tau options need --utility divergence")
     if args.tau_coarse is not None and sum(args.tau_mix) > 1:
@@ -239,11 +245,14 @@ def main() -> None:
         if args.utility == "matching":
             # M flow times per sample, stratified, each with its own theta_0; shared by all steps of the rollout
             M = args.flow_times
+            n_rep = 2 * M if args.antithetic else M  # copies of the batch in the loss
             with torch.no_grad():
                 tau_m = (torch.arange(M, device=dev)[:, None] + torch.rand(M, args.batch, device=dev)) / M
                 tau_m = tau_m.clamp(max=1 - 1e-6).reshape(-1, 1)  # (M B, 1)
                 theta_m = theta.repeat(M, 1)
                 theta0 = torch.randn_like(theta_m)
+                if args.antithetic:  # second half: the same samples and flow times with -theta_0
+                    tau_m, theta_m, theta0 = tau_m.repeat(2, 1), theta_m.repeat(2, 1), torch.cat([theta0, -theta0])
                 lam, lam_sp = prior.lambda_t(tau_m), prior.lambda_sp_t(tau_m)
                 x_m = tau_m * theta_m + lam * theta0
                 r = theta_m + lam_sp / lam * theta0 - prior(x_m, tau_m[:, 0])  # u_tau - v_prior
@@ -284,7 +293,7 @@ def main() -> None:
                     div = hutchinson_divergence(w, x, probe, create_graph=True)
                 loss = loss + div.mean()
             if args.utility == "matching" and (args.policy_term == "sum" or t == q - 1):
-                w = guidance(x_m, tau_m[:, 0], h_f.repeat(args.flow_times, 1))
+                w = guidance(x_m, tau_m[:, 0], h_f.repeat(n_rep, 1))
                 if args.match_weight == "inv_b":
                     loss = loss + (inv_b * (w**2 - 2 * r * w)).sum(-1).mean()  # - bound + its design-free term
                 else:
@@ -293,8 +302,8 @@ def main() -> None:
             n_h = q if args.policy_term == "sum" else 1  # histories in the loss: every prefix, or the whole rollout
             tok_all = torch.cat(tok_f, dim=1)
             h_all = prefix_pools(enc_f, tok_all) if n_h > 1 else enc_f.pool(tok_all)  # (n_h B, out_dim)
-            h_all = h_all.reshape(n_h, 1, args.batch, -1).expand(-1, args.flow_times, -1, -1).reshape(
-                n_h * args.flow_times * args.batch, -1)
+            h_all = h_all.reshape(n_h, 1, args.batch, -1).expand(-1, n_rep, -1, -1).reshape(
+                n_h * n_rep * args.batch, -1)
             w = guidance(x_m.repeat(n_h, 1), tau_m[:, 0].repeat(n_h), h_all)
             r_all = r.repeat(n_h, 1)
             if args.match_weight == "inv_b":
