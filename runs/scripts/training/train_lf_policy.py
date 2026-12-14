@@ -21,6 +21,8 @@ q ~ U{q_min, ..., q_max} adaptive steps per batch. The utilities target EIG = E[
                       --match-weight none: the plain |r - w|^2; t_squared: tau^2 |r - w|^2, the weight of the
                       guidance's --loss-weight t_squared. --flow-times M: M values of tau per sample,
                       stratified over (0, 1), with their own theta_0, shared by all steps of the rollout.
+                      --tau-max: stratified over (0, tau_max) instead, with the same weight (for inv_b, the part
+                      of the bound below tau_max, up to the constant factor tau_max).
                       --antithetic: every sample and flow time at theta_0 and at -theta_0 (twice the guidance
                       evaluations; same expectation).
                       --policy-term as for the divergence utility. With --detach-policy-input and the attention
@@ -35,7 +37,7 @@ q ~ U{q_min, ..., q_max} adaptive steps per batch. The utilities target EIG = E[
                       computed, and so is the policy input: the term at step t trains only design t (its one-step
                       information gain). Without it, the term at step t also reaches every earlier
                       design through the history tokens.
---tau-max             (divergence utility) tau ~ U[0, tau_max]: the information about theta blurred by noise of std
+--tau-max             (divergence and matching utilities) tau ~ U[0, tau_max]: the information about theta blurred by noise of std
                       (1 - tau_max) / tau_max, which caps the reward for resolving a source beyond that scale;
                       --tau-anneal-frac f raises tau_max linearly to 1 over the last f of the steps (the policy at the
                       start of the annealing is also saved as <out>_before_anneal.pt).
@@ -128,7 +130,7 @@ def main() -> None:
     p.add_argument("--greedy", action="store_true",
                    help="divergence utility, sum: detach every history token after its own step's term (and the "
                         "policy input), so each term trains only its own design")
-    p.add_argument("--tau-max", type=float, default=1.0, help="divergence utility: tau ~ U[0, tau_max]")
+    p.add_argument("--tau-max", type=float, default=1.0, help="divergence and matching utilities: tau ~ U[0, tau_max]")
     p.add_argument("--tau-anneal-frac", type=float, default=0.0,
                    help="raise tau_max linearly to 1 over this last fraction of the steps")
     p.add_argument("--tau-coarse", type=float, nargs=2, default=None, metavar=("A", "B"),
@@ -155,8 +157,10 @@ def main() -> None:
         p.error("--tau-coarse, --tau-density and --tau-max / --tau-anneal-frac are mutually exclusive")
     if args.antithetic and args.utility != "matching":
         p.error("--antithetic needs --utility matching")
-    if any(tau_options) and args.utility != "divergence":
-        p.error("the tau options need --utility divergence")
+    if any(tau_options[:2]) and args.utility != "divergence":
+        p.error("--tau-coarse and --tau-density need --utility divergence")
+    if tau_options[2] and args.utility not in ("divergence", "matching"):
+        p.error("--tau-max / --tau-anneal-frac need --utility divergence or matching")
     if args.tau_coarse is not None and sum(args.tau_mix) > 1:
         p.error("--tau-mix W N needs W + N <= 1")
     cfg = {**vars(args), "flow_ckpt": str(args.flow_ckpt), "out": str(args.out), "log_csv": str(args.log_csv),
@@ -248,7 +252,7 @@ def main() -> None:
             n_rep = 2 * M if args.antithetic else M  # copies of the batch in the loss
             with torch.no_grad():
                 tau_m = (torch.arange(M, device=dev)[:, None] + torch.rand(M, args.batch, device=dev)) / M
-                tau_m = tau_m.clamp(max=1 - 1e-6).reshape(-1, 1)  # (M B, 1)
+                tau_m = (tau_max * tau_m).clamp(max=1 - 1e-6).reshape(-1, 1)  # (M B, 1), over (0, tau_max)
                 theta_m = theta.repeat(M, 1)
                 theta0 = torch.randn_like(theta_m)
                 if args.antithetic:  # second half: the same samples and flow times with -theta_0
