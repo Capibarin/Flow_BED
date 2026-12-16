@@ -15,6 +15,11 @@ the whole batch (all policies trained before 2026-11-07; their configs have no f
 (the CSV 'tau' column then holds the first path's first time, in [0, 1/8)).
 --init-frac F: the policy's output bias starts at logit(F), so the untrained policy moves each design a fraction F of
 the remaining window (F = 0.15: ~15, 28, 39, 48, 56) instead of 0.5 (~50, 75, 87, 94, 97, after most epidemics).
+--utility divergence | matching: the divergence utility above (default), or the matching utility of
+train_lf_policy.py: the policy minimises E[weight_tau |r - w(x, tau, h)|^2], r = u_tau - v_prior(x, tau), with
+--match-weight inv_b (weight 1 / b_tau = tau / c_tau; the loss is the negative path bound without its design-free
+term, 1/b_tau (|w|^2 - 2 r . w)), none or t_squared, and --flow-times M flow times per path, stratified over (0, 1),
+each with its own theta_0, shared by all steps of the rollout (--flow-time is not used).
 --config file.yaml sets the defaults of these arguments (see runs/configs/sir and flow_bed.config).
     python runs/scripts/training/train_sir_policy.py --config runs/configs/sir/policy_finalq.yaml --out POLICY.pt
 """
@@ -60,6 +65,11 @@ def main() -> None:
     p.add_argument("--flow-time", choices=["sample", "batch", "strat8"], default="sample",
                    help="flow time of the loss: one per path (default), one per batch (before 2026-11-07), or 8 "
                         "stratified per path (one rollout, the divergence averaged over the 8 times)")
+    p.add_argument("--utility", choices=["divergence", "matching"], default="divergence")
+    p.add_argument("--match-weight", choices=["inv_b", "none", "t_squared"], default="inv_b",
+                   help="matching utility: weight 1 / b_tau = tau / c_tau of the squared error, none, or tau^2")
+    p.add_argument("--flow-times", type=int, default=1,
+                   help="matching utility: flow times per path, stratified over (0, 1)")
     args = parse_args(p)
     if args.flow_ckpt is None:
         p.error("--flow-ckpt is required (as a flag or in the config)")
@@ -100,19 +110,41 @@ def main() -> None:
             bank.refresh()
         q = int(torch.randint(args.q_min, q_max_at(step, args.q_min, args.Q, warmup) + 1, ()))
         idx = bank.sample_idx(args.batch)
+        if args.utility == "matching":
+            M = args.flow_times  # flow times per path, stratified, each with its own theta_0
+            with torch.no_grad():
+                tau_m = (torch.arange(M, device=dev)[:, None] + torch.rand(M, args.batch, device=dev)) / M
+                tau_m = tau_m.clamp(max=1 - 1e-6).reshape(-1, 1)  # (M B, 1)
+                z_m = bank.z[idx].repeat(M, 1)
+                z0 = torch.randn_like(z_m)
+                lam, lam_sp = prior.lambda_t(tau_m), prior.lambda_sp_t(tau_m)
+                x_m = tau_m * z_m + lam * z0
+                r = z_m + lam_sp / lam * z0 - prior(x_m, tau_m[:, 0])  # u_tau - v_prior
+                inv_b = tau_m / (lam**2 - lam_sp * tau_m)
+                wt = tau_m**2 if args.match_weight == "t_squared" else torch.ones_like(tau_m)
+            _, _, hs = rollout_designs(policy, enc, bank, idx, q, args.detach_policy_input, w)
+            loss = 0.0
+            for h in (hs if args.policy_term == "sum" else hs[-1:]):
+                w_m = guidance(x_m, tau_m[:, 0], h.repeat(M, 1))
+                if args.match_weight == "inv_b":
+                    loss = loss + (inv_b * (w_m**2 - 2 * r * w_m)).sum(-1).mean()  # - bound + its design-free term
+                else:
+                    loss = loss + (wt * (r - w_m) ** 2).sum(-1).mean()
+            tau = tau_m[:, 0]
         K = 8 if args.flow_time == "strat8" else 1  # flow times per path (the rollout is shared by them)
-        z = bank.z[idx].repeat_interleave(K, 0)
-        if args.flow_time == "strat8":  # t_k = (k + U_k) / 8, k = 0..7, per path
-            tau = ((torch.arange(K, device=dev) + torch.rand(args.batch, K, device=dev)) / K).reshape(-1)
-        elif args.flow_time == "sample":
-            tau = torch.rand(args.batch, device=dev)
-        else:
-            tau = torch.rand(1, device=dev).expand(args.batch)
-        x = (tau[:, None] * z + prior.lambda_t(tau)[:, None] * torch.randn_like(z)).requires_grad_(True)
-        _, _, hs = rollout_designs(policy, enc, bank, idx, q, args.detach_policy_input, w)
-        terms = hs if args.policy_term == "sum" else hs[-1:]
-        loss = sum(exact_divergence(guidance(x, tau, h.repeat_interleave(K, 0)), x, create_graph=True).mean()
-                   for h in terms)
+        if args.utility == "divergence":
+            z = bank.z[idx].repeat_interleave(K, 0)
+            if args.flow_time == "strat8":  # t_k = (k + U_k) / 8, k = 0..7, per path
+                tau = ((torch.arange(K, device=dev) + torch.rand(args.batch, K, device=dev)) / K).reshape(-1)
+            elif args.flow_time == "sample":
+                tau = torch.rand(args.batch, device=dev)
+            else:
+                tau = torch.rand(1, device=dev).expand(args.batch)
+            x = (tau[:, None] * z + prior.lambda_t(tau)[:, None] * torch.randn_like(z)).requires_grad_(True)
+            _, _, hs = rollout_designs(policy, enc, bank, idx, q, args.detach_policy_input, w)
+            terms = hs if args.policy_term == "sum" else hs[-1:]
+            loss = sum(exact_divergence(guidance(x, tau, h.repeat_interleave(K, 0)), x, create_graph=True).mean()
+                       for h in terms)
 
         opt.zero_grad()
         loss.backward()

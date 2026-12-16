@@ -15,7 +15,15 @@ Options for the posterior variants (defaults = the original flow):
   --ema-decay D         also keep an exponential moving average of the guidance weights (saved as "guidance_ema"
                         next to the raw "guidance"; load with load_flow(..., ema=True) or PATH@ema);
   --prior-from CKPT     reuse the prior flow of CKPT (no prior training: the variants share the same prior);
-  --max-steps N         stop the guidance training after N steps (smoke tests).
+  --prior-only          train the prior flow, save it to --out and stop (a checkpoint for --prior-from);
+  --max-steps N         stop the guidance training after N steps (smoke tests);
+  --loss-weight W       weight of the guidance's squared error at flow time t, as in train_lf_flow.py: none, t_squared,
+                        t_over_c (1 / b_t) or t_over_c_expanded (the 1 / b_t loss written out for the network output
+                        h, w = c_t h, without its network-independent term);
+  --flow-times K        K flow times per history, one in each of K equal slices of [0, 1) (default 1: one uniform
+                        flow time per history);
+  --antithetic          every (history, flow time) at the noise sample theta_0 and at -theta_0.
+                        The last three are LikelihoodGuidanceModel's options and need --t-sampling uniform.
 --config file.yaml sets the defaults of these arguments (see runs/configs/sir/flow.yaml and flow_bed.config).
     python runs/scripts/training/train_sir_flow.py --config runs/configs/sir/flow.yaml --out CKPT.pt
 """
@@ -124,7 +132,13 @@ def main() -> None:
     p.add_argument("--attn-activation", choices=["relu", "silu"], default="relu")
     p.add_argument("--t-sampling", choices=["uniform", "mix"], default="uniform")
     p.add_argument("--ema-decay", type=float, default=0.0)
+    p.add_argument("--loss-weight", choices=["none", "t_squared", "t_over_c", "t_over_c_expanded"], default="none")
+    p.add_argument("--flow-times", type=int, default=1)
+    p.add_argument("--antithetic", action="store_true")
+    p.add_argument("--prior-only", action="store_true")
     args = parse_args(p)
+    if args.t_sampling != "uniform" and (args.loss_weight != "none" or args.flow_times != 1 or args.antithetic):
+        p.error("--loss-weight, --flow-times and --antithetic need --t-sampling uniform")
     dev = torch.device("cuda")
     torch.manual_seed(args.seed)
     cfg = {**vars(args), "out": str(args.out), "prior_from": str(args.prior_from), "encoder": "attention", "param": "h",
@@ -160,6 +174,11 @@ def main() -> None:
         train("prior", list(prior.parameters()), prior_loss, args.prior_epochs * args.steps_per_epoch, args.lr,
               args.steps_per_epoch)
     prior.eval()
+    if args.prior_only:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        torch.save({"config": cfg, "prior": prior.state_dict()}, args.out)
+        print(f"saved the prior to {args.out}")
+        return
 
     guidance = build_sir_guidance(cfg, prior).to(dev)
     total = args.epochs * args.steps_per_epoch if args.max_steps is None else args.max_steps

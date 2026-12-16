@@ -95,6 +95,8 @@ def build_sir_guidance(cfg: dict, prior: PriorFlowModel) -> LikelihoodGuidanceMo
     return LikelihoodGuidanceModel(
         prior, build_sir_encoder(cfg), hidden_dims=cfg.get("guidance_hidden_dims") or cfg["hidden_dims"],
         parametrization=cfg.get("param", "w"), activation=cfg.get("activation", "silu"),
+        loss_weight=cfg.get("loss_weight", "none"), flow_times=cfg.get("flow_times", 1),
+        antithetic=cfg.get("antithetic", False),
     )
 
 
