@@ -1,0 +1,29 @@
+# Hodgkin-Huxley posterior (history encoder + guidance on the frozen prior): the 1/b_t loss in its expanded form with
+# 32 stratified flow times per history, batch 256, uniform flow times, on the random-current data of make_hh_data.py.
+# The current range is the one of the data folder (0-10 and 0-5 uA/cm^2 in the grid of runs/sbatches/hh_grid.sh).
+# Posterior grid of 2026-12-16 (batch 256; 1, 8, 32 flow times): gain on random currents after 5 sweeps 19.7, 22.8,
+# 23.9 nats for the range 0-10 and 17.6, 20.7, 21.8 for 0-5 (rk4, 50 steps).
+# runs/scripts/training/train_hh_flow.py --config runs/configs/hh/flow.yaml --data DATA --prior-from PRIOR.pt --out FLOW.pt
+data: null
+prior_from: null
+loss_weight: t_over_c_expanded
+flow_times: 32
+epochs: 400
+steps_per_epoch: 1000
+batch: 256
+lr: 1.0e-3
+Q: 5
+q_min: 1
+guidance_hidden_dims: [512, 512, 512, 512]
+encoder: attention
+enc_hidden_dims: [256, 256]
+embed_dim: 256
+attn_layers: 4
+attn_heads: 4
+attn_ff_dim: 256
+n_cells: null
+val_cells: 4096
+eval_every: 10
+ckpt_every: 50
+max_steps: null
+seed: 1

@@ -1,0 +1,20 @@
+# Hodgkin-Huxley policy, final term: the matching utility of the full history (after the last sweep) only; the
+# design gradient is a finite difference in the current of each sweep, later sweeps unchanged.
+# --flow-ckpt, --fd-step (uA/cm^2; the grid uses 5% and 10% of the current range), --match-weight and --out are
+# given on the command line.
+# runs/scripts/training/train_hh_policy.py --config runs/configs/hh/policy_final.yaml --flow-ckpt FLOW.pt \
+#     --fd-step 1.0 --match-weight inv_b t_squared none --out "DIR/final_{weight}_NAME.pt"
+flow_ckpt: null
+policy_term: final
+sweeps: 5
+fd_step: null
+flow_times: 32
+steps: 10000
+batch: 256
+lr: 1.0e-3
+warmup: 0.02
+policy_hidden_dims: [128, 128, 128, 128]
+val_every: 500
+val_cells: 1024
+max_steps: null
+seed: 42

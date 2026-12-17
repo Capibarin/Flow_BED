@@ -1,0 +1,10 @@
+# Hodgkin-Huxley prior flow on z (the cell parameters where their prior is exactly N(0, I)); independent of the
+# current range, shared by every posterior.
+# runs/scripts/training/train_hh_prior.py --config runs/configs/hh/prior.yaml --out PRIOR.pt
+epochs: 50
+steps_per_epoch: 1000
+batch: 256
+lr: 1.0e-3
+hidden_dims: [512, 512, 512]
+max_steps: null
+seed: 1
