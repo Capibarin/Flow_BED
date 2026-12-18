@@ -20,11 +20,11 @@ source $HOME/miniconda3/etc/profile.d/conda.sh
 conda activate flow-bed
 cd $HOME/Flow_BED
 
-RUN=${RUN:-lf_attn}            # the guidance is checkpoints/runs/$RUN/guidance.pt
+RUN=${RUN:-lf_attn}            # the guidance is checkpoints/lf_runs/$RUN/guidance.pt
 POLICY=${POLICY:-policy}       # name of the policy checkpoint
 POLICY_ARGS=${POLICY_ARGS:-}   # extra arguments, e.g. --detach-policy-input --seed 43
 
-OUT=checkpoints/runs/$RUN
+OUT=checkpoints/lf_runs/$RUN
 
 python runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml --flow-ckpt $OUT/guidance.pt \
     $POLICY_ARGS --out $OUT/$POLICY.pt --log-csv $OUT/$POLICY.csv

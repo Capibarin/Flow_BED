@@ -2,7 +2,7 @@
 # Grid: guidance trained with the t^2-weighted loss for 400, 800 and 1600 epochs x 8 policies with the matching
 # utility (4 policy terms x weight 1/b_t or none) = 24 policies. Submits every job at once; each starts when its
 # input exists (one prior -> a guidance per training length -> its policies). Training only: the checkpoints are in
-# checkpoints/runs/prior and checkpoints/runs/t2_e<epochs>, to be evaluated afterwards (lf_eval.sbatch or
+# checkpoints/lf_runs/prior and checkpoints/lf_runs/t2_e<epochs>, to be evaluated afterwards (lf_eval.sbatch or
 # runs/scripts/evaluation). Seeds: prior 42 (prior.yaml), guidance 1 (flow_attn.yaml), policies 43.
 # From the repository root:  bash runs/sbatches/lf_grid.sh
 set -e

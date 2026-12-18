@@ -17,7 +17,7 @@ source $HOME/miniconda3/etc/profile.d/conda.sh
 conda activate flow-bed
 cd $HOME/Flow_BED
 
-OUT=checkpoints/runs/prior
+OUT=checkpoints/lf_runs/prior
 mkdir -p $OUT
 
 python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/prior.yaml --out $OUT/prior.pt

@@ -14,7 +14,7 @@ set -eo pipefail
 RUN=${RUN:-lf_attn}
 POLICY=${POLICY:-policy}
 
-OUT=checkpoints/runs/$RUN
+OUT=checkpoints/lf_runs/$RUN
 mkdir -p $OUT/figures
 
 python runs/scripts/evaluation/eval_lf_spce.py --flow-ckpt $OUT/guidance.pt --policy $POLICY=$OUT/$POLICY.pt \

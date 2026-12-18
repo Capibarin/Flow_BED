@@ -16,12 +16,12 @@ source $HOME/miniconda3/etc/profile.d/conda.sh
 conda activate flow-bed
 cd $HOME/Flow_BED
 
-RUN=${RUN:-lf_attn}            # checkpoints go to checkpoints/runs/$RUN
+RUN=${RUN:-lf_attn}            # checkpoints go to checkpoints/lf_runs/$RUN
 FLOW_ARGS=${FLOW_ARGS:-}       # extra arguments of the guidance stage, e.g. --sigma 1.0 --m 1e-3
 POLICY=${POLICY:-policy}       # name of the policy checkpoint
 POLICY_ARGS=${POLICY_ARGS:-}   # extra arguments of the policy, e.g. --detach-policy-input --seed 43
 
-OUT=checkpoints/runs/$RUN
+OUT=checkpoints/lf_runs/$RUN
 mkdir -p $OUT
 
 python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/prior.yaml --out $OUT/prior.pt

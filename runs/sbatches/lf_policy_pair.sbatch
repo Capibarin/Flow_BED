@@ -15,7 +15,7 @@
 #   RUN_B=tc_b256_k32 POLICY_B=final10_none POLICY_ARGS_B="--utility matching --flow-times 32 --match-weight none ..." \
 #       sbatch runs/sbatches/lf_policy_pair.sbatch
 # The settings not given in POLICY_ARGS_A / _B are those of runs/configs/lf/policy_div.yaml. Each training writes its
-# own log to checkpoints/runs/$RUN/train_$POLICY.log; the job ends when both have ended and fails if either failed.
+# own log to checkpoints/lf_runs/$RUN/train_$POLICY.log; the job ends when both have ended and fails if either failed.
 # Pair trainings of similar length: the GPU is held until the slower one is done.
 
 source $HOME/miniconda3/etc/profile.d/conda.sh
@@ -23,7 +23,7 @@ conda activate flow-bed
 cd $HOME/Flow_BED
 
 one() {  # RUN POLICY POLICY_ARGS
-  local OUT=checkpoints/runs/$1
+  local OUT=checkpoints/lf_runs/$1
   python -u runs/scripts/training/train_lf_policy.py --config runs/configs/lf/policy_div.yaml \
       --flow-ckpt $OUT/guidance.pt $3 --out $OUT/$2.pt --log-csv $OUT/$2.csv > $OUT/train_$2.log 2>&1
 }

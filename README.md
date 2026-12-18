@@ -106,7 +106,7 @@ policy sees), `--greedy` (each step's term trains only its own design), `--polic
 ### On a SLURM cluster
 
 `runs/sbatches/lf_pipeline.sbatch` trains the prior (`prior.yaml`), then encoder + guidance on it (`flow_attn.yaml`),
-then a policy (`policy_div.yaml`) into `checkpoints/runs/$RUN`; `runs/sbatches/lf_eval.sbatch` evaluates a policy
+then a policy (`policy_div.yaml`) into `checkpoints/lf_runs/$RUN`; `runs/sbatches/lf_eval.sbatch` evaluates a policy
 (sPCE and Figures 2 and 5). Settings are environment variables, see the top of each file.
 
 ```bash

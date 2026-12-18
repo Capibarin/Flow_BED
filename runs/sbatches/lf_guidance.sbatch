@@ -17,11 +17,11 @@ source $HOME/miniconda3/etc/profile.d/conda.sh
 conda activate flow-bed
 cd $HOME/Flow_BED
 
-RUN=${RUN:-lf_attn}            # checkpoints go to checkpoints/runs/$RUN
+RUN=${RUN:-lf_attn}            # checkpoints go to checkpoints/lf_runs/$RUN
 FLOW_ARGS=${FLOW_ARGS:-}       # extra arguments, e.g. --sigma 1.0 --m 1e-3
 
-OUT=checkpoints/runs/$RUN
+OUT=checkpoints/lf_runs/$RUN
 mkdir -p $OUT
 
 python runs/scripts/training/train_lf_flow.py --config runs/configs/lf/flow_attn.yaml \
-    --init-prior checkpoints/runs/prior/prior.pt $FLOW_ARGS --out $OUT/guidance.pt
+    --init-prior checkpoints/lf_runs/prior/prior.pt $FLOW_ARGS --out $OUT/guidance.pt
