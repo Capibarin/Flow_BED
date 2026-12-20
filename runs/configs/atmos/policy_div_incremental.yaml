@@ -1,0 +1,45 @@
+# Policy for atmospheric source inversion (motion: incremental) on its frozen flow (runs/configs/atmos/flow_attn_incremental.yaml):
+# divergence utility (Hutchinson) on the final history of K = 8 readings. No likelihood, so no spce.
+#   python runs/scripts/training/train_policy.py --config runs/configs/atmos/policy_div_incremental.yaml
+flow_ckpt: checkpoints/atmos_incremental_flow_attn.pt
+out: checkpoints/atmos_incremental_policy_div.pt
+log_csv: checkpoints/logs/atmos_incremental_policy_div.csv
+utility: divergence          # divergence | density | j_loss | j_bound
+spce_L: null                 # spce utility only: contrastive samples per rollout
+divergence: hutchinson
+prior_field: learned         # j_bound only: learned | gaussian (analytic, theta ~ N(0, I))
+# how the policy is trained
+detach_policy_input: false   # no gradient through the history the policy sees
+own_encoder: false           # policy has its own history encoder instead of the flow's
+policy_enc_hidden_dims: null # own_encoder only (default: as the flow's encoder)
+n_tau: 10                    # divergence and J: flow times per training step
+tau_sampling: shared     # shared: each flow time on the whole batch; stratified: per rollout, one per slice of [0, tau_max)
+tau_max: 1.0
+tau_anneal_frac: 0.0
+tau_coarse: null             # [A, B]: mix tau ~ Beta(A, B) into U[0, 1] (curriculum, see tau_mix)
+tau_mix: [0.1, 0.8]          # tau_coarse: coarse only for the first 10%, annealed to uniform over 80%
+Q: 8                         # K = 8 readings
+q_min: 2
+epochs: 400
+steps_per_epoch: 781
+batch: 256
+lr: 1.0e-4
+policy_hidden_dims: [128, 128, 128, 128]
+activation: silu
+design_bound: null           # the simulator bounds the moves (order_design)
+bound_type: radial             # unused without design_bound
+# density utility only
+solver: dopri5
+tol: 1.0e-3
+n_steps: 20
+ckpt_every: 10
+# periodic evaluation on fixed validation rollouts (flow_bed.pipeline.policy_eval); also keeps <out>_best.pt
+eval_every: 10               # epochs; null = never
+eval_batch: 512
+eval_metrics: [eig_div, eig_j, j_bound] # no spce: no likelihood
+eval_n_tau: 20               # flow times of eig_div, eig_j, j_bound (midpoint grid on [0, 1])
+eval_spce_L: null
+eval_csv: checkpoints/logs/atmos_incremental_policy_div_eval.csv
+seed: 42
+# run
+device: cuda

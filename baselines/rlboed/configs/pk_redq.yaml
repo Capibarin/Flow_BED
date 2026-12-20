@@ -1,0 +1,41 @@
+# RL-BOED (Blau et al. 2022) on the pharmacokinetic model (flow_bed.simulators.pharmacokinetic), T = 5: REDQ with the
+# settings of RL-BOED's source-location command (README: --n-contr-samples=100000 --n-rl-itr=20001 --discount=0.9
+# --buffer-capacity=1000000 --tau=0.001 --pi-lr=0.0001 --qf-lr=0.0003 --ens-size=2; script defaults n_parallel 100,
+# 64 gradient steps per epoch, minibatch 4096, min buffer 1e5, M 2, auto-tuned alpha, networks 128-128 -> 64).
+# RL-BOED has no PK experiment. discount 0.9 as in the paper, so the RL objective is a discounted sPCE.
+# Evaluation as runs/configs/pk/policy_q5_jbound_long.yaml (4096 rollouts, sPCE / sNMC with L = 5000).
+#   .venv/bin/python -m baselines.rlboed.train --config baselines/rlboed/configs/pk_redq.yaml
+simulator: pharmacokinetic
+sim_settings: {}
+out: checkpoints/baselines/rlboed_pk.pt
+log_csv: checkpoints/baselines/logs/rlboed_pk.csv
+eval_csv: checkpoints/baselines/logs/rlboed_pk_eval.csv
+T: 5
+n_contrastive: 100000
+n_parallel: 100
+n_epochs: 20001
+grad_steps_per_epoch: 64
+minibatch: 4096
+buffer_capacity: 1000000
+min_buffer_size: 100000
+discount: 0.9
+polyak_tau: 0.001
+pi_lr: 1.0e-4
+qf_lr: 3.0e-4
+alpha_lr: 1.0e-4
+init_log_alpha: 0.0
+target_entropy: null
+ens_size: 2
+M: 2
+encoder_sizes: [128, 128]
+encoding_dim: 64
+emitter_sizes: [128, 128]
+init_std: 0.5773502691896257
+log_std_min: -20.0
+log_std_max: 0.0
+eval_every: 1000
+eval_batch: 4096
+eval_L: 5000
+ckpt_every: 1000
+seed: 42
+device: cuda

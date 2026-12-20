@@ -1,0 +1,53 @@
+# JADAI-style PK policy: as policy_q5_jbound_long.yaml, but trained on the unweighted flow-matching loss ||r - w||^2
+# (no_weighting: true, -J without omega_tau = tau / c_tau). Evaluation and best-checkpoint selection stay weighted.
+# Seed study (5 working seeds each): sPCE 3.138 +- 0.018 vs 3.204 +- 0.006 for the weighted J-bound; 3 of 8 seeds
+# collapsed or got stuck on a fixed boundary design.
+#   python runs/scripts/training/train_policy.py --config runs/configs/pk/policy_q5_jadai.yaml
+flow_ckpt: checkpoints/pk_flow_q5.pt
+out: checkpoints/pk_policy_q5_jadai.pt
+log_csv: checkpoints/logs/pk_policy_q5_jadai.csv
+utility: j_bound
+spce_L: null
+divergence: hutchinson
+prior_field: gaussian
+no_weighting: true
+detach_policy_input: false
+own_encoder: true
+policy_enc_hidden_dims: null
+n_tau: 10
+tau_sampling: shared     # shared: each flow time on the whole batch; stratified: per rollout, one per slice of [0, tau_max)
+tau_max: 1.0
+tau_anneal_frac: 0.0
+tau_coarse: null
+tau_mix:
+- 0.1
+- 0.8
+Q: 5
+q_min: 2
+epochs: 100
+steps_per_epoch: 1000
+batch: 1024
+lr: 0.0003
+policy_hidden_dims:
+- 128
+- 128
+- 128
+- 128
+activation: silu
+design_bound: 1.0
+bound_type: coord
+solver: dopri5
+tol: 0.001
+n_steps: 20
+ckpt_every: 10
+eval_every: 5
+eval_batch: 4096
+eval_metrics:
+- j_bound
+- spce
+- snmc
+eval_n_tau: 20
+eval_spce_L: 5000
+eval_csv: checkpoints/logs/pk_policy_q5_jadai_eval.csv
+seed: 42
+device: cuda

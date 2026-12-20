@@ -1,0 +1,10 @@
+# Final sPCE / sNMC of an RL-BOED checkpoint (stochastic policy, as RL-BOED deploys it).
+#   .venv/bin/python -m baselines.rlboed.evaluate --config baselines/rlboed/configs/pk_eval.yaml
+ckpt: checkpoints/baselines/rlboed_pk.pt
+T: [5]
+deterministic: false
+n_rollout: 4096
+L: 100000
+seed: 43
+device: cuda
+out_json: checkpoints/baselines/rlboed_pk_eval.json

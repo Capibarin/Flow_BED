@@ -1,7 +1,9 @@
 """YAML configs for the training scripts: ``--config file.yaml`` is required and is the only argument.
 
 The YAML file holds every setting; the scripts have no defaults. Each script's settings are a pydantic model in
-``flow_bed.schemas`` whose fields have no defaults: every field must be in the file (``null`` only for ``X | None``),
+``flow_bed.schemas`` whose fields have no defaults (except ``PolicyConfig.no_weighting``, ``policy_term``,
+``greedy`` and ``detach_previous_design``): every field must be in
+the file (``null`` only for ``X | None``),
 any other key is an error, and pydantic checks and converts the values by the field types. Keys may be written
 ``q_min`` or ``q-min``.
 """

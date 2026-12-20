@@ -12,6 +12,7 @@ detach_policy_input: false
 own_encoder: true
 policy_enc_hidden_dims: null
 n_tau: 10
+tau_sampling: shared     # shared: each flow time on the whole batch; stratified: per rollout, one per slice of [0, tau_max)
 tau_max: 1.0
 tau_anneal_frac: 0.0
 tau_coarse: null

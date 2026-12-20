@@ -1,7 +1,9 @@
 """Settings of the training scripts, one pydantic model per script (loaded by ``flow_bed.config``).
 
 No field has a default: every setting must be in the script's YAML config (``runs/configs``). ``X | None`` fields
-may be ``null``; the comment says what null means.
+may be ``null``; the comment says what null means. The exceptions are ``PolicyConfig.no_weighting``,
+``PolicyConfig.policy_term``, ``PolicyConfig.greedy`` and ``PolicyConfig.detach_previous_design`` (optional; defaults
+false, final, false and true).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ Encoder = Literal["deepsets", "attention"]
 BoundType = Literal["radial", "coord"]  # radial: |eps| < s; coord: each coordinate in (-s, s)
 EvalMetric = Literal["eig_div", "eig_j", "j_bound", "ba", "spce", "snmc", "true_eig"]  # flow_bed.pipeline.policy_eval.METRICS
 PolicyTerm = Literal["sum", "final", "final_random"]
+PolicyLossTerm = Literal["sum", "sum_fixed", "final", "final_random"]  # train_policy.py (sum_fixed: not in the joint script)
 
 
 class FlowConfig(ScriptConfig):
@@ -31,6 +34,9 @@ class FlowConfig(ScriptConfig):
     normalize_y: bool  # standardise y in the history encoder
     normalization_samples: int  # samples for the y standardisation
     param: Literal["w", "h"]  # guidance output parametrisation
+    loss_weight: Literal["none", "t_squared", "t_over_c", "t_over_c_expanded"]  # guidance loss weight in flow time t
+    weight_cap: float | None  # upper limit of the guidance loss weight; null = none
+    flow_times: int  # flow times per history in the guidance loss (one per slice of [0, 1))
     steps_per_epoch: int
     batch: int
     lr: float
@@ -98,6 +104,13 @@ class SIRFlowConfig(FlowConfig):
     path_seed: int  # seed of the path bank (the same bank for flow and policy training)
 
 
+class AtmosphericSourceFlowConfig(FlowConfig):
+    """train_flow.py on atmospheric source inversion (flow_bed.simulators.atmospheric_source; Q <= 8 readings)."""
+
+    simulator: Literal["atmospheric_source"]
+    motion: Literal["free", "incremental"]  # free: sensor placed anywhere each step; incremental: |step| <= 0.15
+
+
 class LinearGaussianFlowConfig(FlowConfig):
     """train_flow.py on the linear-Gaussian toy (flow_bed.simulators.linear_gaussian; analytic posterior and EIG)."""
 
@@ -112,6 +125,7 @@ FlowSettings = Annotated[
     | InversePDEFlowConfig
     | PharmacokineticFlowConfig
     | SIRFlowConfig
+    | AtmosphericSourceFlowConfig
     | LinearGaussianFlowConfig,
     Field(discriminator="simulator"),
 ]
@@ -127,10 +141,24 @@ class PolicyConfig(ScriptConfig):
     spce_L: int | None  # spce utility: contrastive samples per rollout; null for the other utilities
     divergence: Literal["exact", "hutchinson"]  # divergence and density utilities
     prior_field: Literal["learned", "gaussian"]  # j_bound: prior score from the prior network, or analytic for N(0, I)
-    detach_policy_input: bool  # no gradient through the history the policy sees
+    no_weighting: bool = False  # j_bound: train on the unweighted FM loss ||r - w||^2 (no omega_tau; JADAI-style);
+    # optional. Evaluation and checkpoint selection stay weighted.
+    policy_term: PolicyLossTerm = "final"  # which histories the loss scores (optional): final - h_{1:Q}, -EIG of
+    # the whole rollout; sum - every prefix h_{1:t} of a rollout of random length q; sum_fixed - every prefix of a
+    # rollout of length Q (sum and sum_fixed: flow-time utilities); final_random - h_{1:q} alone with a random q.
+    # Evaluation stays on full rollouts of Q.
+    greedy: bool = False  # policy_term sum or sum_fixed: the term of step t trains design t alone (one-step
+    # gain); needs detach_policy_input and detach_previous_design; optional
+    detach_policy_input: bool  # no gradient through the policy's input to earlier designs (with own_encoder: the
+    # encoder reads detached data and is still trained)
+    detach_previous_design: bool = True  # with detach_policy_input: also detach the previous design order_design
+    # builds on (SIR, atmospheric incremental motion); false keeps that chain and cuts only the policy's input
+    # (JADAI); optional
     own_encoder: bool  # the policy has its own history encoder instead of the flow's
     policy_enc_hidden_dims: list[int] | None  # own_encoder only; null = as the flow's encoder
-    n_tau: int  # divergence and J utilities: flow times per training step, each on the whole batch; the loss is their mean
+    n_tau: int  # divergence and J utilities: flow times per training step; the loss is their mean
+    tau_sampling: Literal["shared", "stratified"]  # shared: each of the n_tau flow times on the whole batch;
+    # stratified: per rollout, one flow time in each of the n_tau equal slices of [0, tau_max)
     tau_max: float
     tau_anneal_frac: float
     tau_coarse: list[float] | None  # [A, B]: mix tau ~ Beta(A, B) into U[0, 1]; or null

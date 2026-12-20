@@ -36,6 +36,9 @@ lr: 1.0e-3
 hidden_dims: [256, 256, 256]
 guidance_hidden_dims: [512, 512, 512]
 param: h
+loss_weight: none        # guidance loss weight in t: none, t_squared, t_over_c (1/b_t), t_over_c_expanded (needs param h)
+weight_cap: null         # upper limit of the weight; null = none
+flow_times: 1            # flow times per history in the guidance loss, one per slice of [0, 1)
 activation: silu
 
 # Q counts scalar (sensor, time) readings, not the four sensor-placement stages.

@@ -1,0 +1,31 @@
+# DAD (explicit likelihood, Foster et al. 2021) on the pharmacokinetic model: the design network of pk_infonce.yaml
+# trained on sPCE with L = 1023 contrastive samples and no critic (iDAD README's DAD command for PK). Evaluation
+# as runs/configs/pk/policy_q5_jbound_long.yaml (4096 rollouts, sPCE / sNMC with L = 5000).
+#   .venv/bin/python -m baselines.idad.train --config baselines/idad/configs/pk_dad.yaml
+simulator: pharmacokinetic
+sim_settings: {}
+out: checkpoints/baselines/idad_pk_dad.pt
+log_csv: checkpoints/baselines/logs/idad_pk_dad.csv
+eval_csv: checkpoints/baselines/logs/idad_pk_dad_eval.csv
+T: 5
+mi_estimator: spce
+spce_L: 1023
+design_arch: sum
+hidden_dim: 512
+encoding_dim: 32
+attn_layers: 2
+attn_heads: 8
+num_steps: 100000
+batch: 1024
+lr: 1.0e-4
+gamma: 0.8
+patience: 5
+anneal_every: 400
+critic_warmup_frac: 0.0
+random_design_range: 5.0
+eval_every: 5000
+eval_batch: 4096
+eval_L: 5000
+ckpt_every: 10000
+seed: 42
+device: cuda

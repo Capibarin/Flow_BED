@@ -1,0 +1,31 @@
+# iDAD on the pharmacokinetic model (flow_bed.simulators.pharmacokinetic), InfoNCE bound: the settings of iDAD's
+# README command for PK (T = 5, 100k steps, batch 1024, lr 1e-4, gamma 0.8, hidden 512, encoding 32, sum design
+# network). Evaluation as runs/configs/pk/policy_q5_jbound_long.yaml (4096 rollouts, sPCE / sNMC with L = 5000).
+#   .venv/bin/python -m baselines.idad.train --config baselines/idad/configs/pk_infonce.yaml
+simulator: pharmacokinetic
+sim_settings: {}
+out: checkpoints/baselines/idad_pk_infonce.pt
+log_csv: checkpoints/baselines/logs/idad_pk_infonce.csv
+eval_csv: checkpoints/baselines/logs/idad_pk_infonce_eval.csv
+T: 5
+mi_estimator: infonce
+spce_L: null
+design_arch: sum
+hidden_dim: 512
+encoding_dim: 32
+attn_layers: 2
+attn_heads: 8
+num_steps: 100000
+batch: 1024
+lr: 1.0e-4
+gamma: 0.8
+patience: 5
+anneal_every: 400
+critic_warmup_frac: 0.05
+random_design_range: 5.0
+eval_every: 5000
+eval_batch: 4096
+eval_L: 5000
+ckpt_every: 10000
+seed: 42
+device: cuda

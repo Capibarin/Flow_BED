@@ -1,0 +1,37 @@
+# PK benchmark (runs/scripts/evaluation/benchmark_pk.py): every method's seeds on the same 8 x 4096 rollouts, sPCE /
+# sNMC with L = 1e5; paired differences vs the first weighted J-bound run. Seeds: J-bound 42, 7, 1, 2, 3; JADAI 42, 8,
+# 2, 3, 102 (the 5 that did not collapse); iDAD / DAD / RL-BOED 42, 1, 2, 3, 4.
+#   .venv/bin/python -m runs.scripts.evaluation.benchmark_pk --config runs/configs/pk/benchmark.yaml
+flow_ckpt: checkpoints/pk_flow_q5.pt
+T: 5
+L: 100000
+chunks: 8
+batch: 4096
+methods:
+  jbound:
+    kind: fb
+    ckpts: [checkpoints/pk_policy_q5_jbound_long.pt, checkpoints/pk_seeds/s7_weighted.pt, checkpoints/pk_seeds/r_weighted_s1.pt, checkpoints/pk_seeds/r_weighted_s2.pt, checkpoints/pk_seeds/r_weighted_s3.pt]
+  jadai:
+    kind: fb
+    ckpts: [checkpoints/pk_seeds/pk_policy_q5_jadai.pt, checkpoints/pk_seeds/s8_jadai.pt, checkpoints/pk_seeds/r_jadai_s2.pt, checkpoints/pk_seeds/r_jadai_s3.pt, checkpoints/pk_seeds/r_jadai_s102.pt]
+  spce_flow:
+    kind: fb
+    ckpts: [checkpoints/pk_policy_q5_spce.pt]
+  idad_infonce:
+    kind: idad
+    ckpts: [checkpoints/baselines/idad_pk_infonce.pt, checkpoints/baselines/idad_pk_infonce_s1.pt, checkpoints/baselines/idad_pk_infonce_s2.pt, checkpoints/baselines/idad_pk_infonce_s3.pt, checkpoints/baselines/idad_pk_infonce_s4.pt]
+  idad_nwj:
+    kind: idad
+    ckpts: [checkpoints/baselines/idad_pk_nwj.pt]
+  dad:
+    kind: idad
+    ckpts: [checkpoints/baselines/idad_pk_dad.pt, checkpoints/baselines/idad_pk_dad_s1.pt, checkpoints/baselines/idad_pk_dad_s2.pt, checkpoints/baselines/idad_pk_dad_s3.pt, checkpoints/baselines/idad_pk_dad_s4.pt]
+  rlboed:
+    kind: rlboed
+    ckpts: [checkpoints/baselines/rlboed_pk.pt, checkpoints/baselines/rlboed_pk_s1.pt, checkpoints/baselines/rlboed_pk_s2.pt, checkpoints/baselines/rlboed_pk_s3.pt, checkpoints/baselines/rlboed_pk_s4.pt]
+  rlboed_det:
+    kind: rlboed_det
+    ckpts: [checkpoints/baselines/rlboed_pk.pt, checkpoints/baselines/rlboed_pk_s1.pt, checkpoints/baselines/rlboed_pk_s2.pt, checkpoints/baselines/rlboed_pk_s3.pt, checkpoints/baselines/rlboed_pk_s4.pt]
+out_txt: checkpoints/pk_benchmark_L1e5.txt
+out_json: checkpoints/pk_benchmark_L1e5.json
+device: cuda

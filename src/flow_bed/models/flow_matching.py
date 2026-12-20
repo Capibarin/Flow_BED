@@ -125,6 +125,19 @@ class LikelihoodGuidanceModel(nn.Module):
     is the posterior field the sampler integrates. ``prior_form`` records which prior field w is relative to:
     "velocity" (this loss) or "score" (checkpoints trained with the former score loss
     || c_t s_prior + t w - (t u_t - theta_t) ||^2, i.e. w relative to the score form (theta_t + c_t s_prior) / t).
+
+    ``loss_weight``: weight of the squared error at flow time t: "none" - 1; "t_squared" - t^2, i.e. the loss
+    |t r - c_t g|^2 for the likelihood score g = t w / c_t (= t h); "t_over_c" - t / c_t = 1 / b_t, with b_t the
+    factor of the score in the velocity, v_t(x) = (x + c_t s_t(x)) / t. The last grows without bound as t -> 1;
+    ``weight_cap`` limits the weight from above (None: no limit). "t_over_c_expanded" - the same weight written out
+    for w = c_t h, with h the network output of the "h" parametrisation:
+        (t / c_t) |r - c_t h|^2 = t |r - h|^2 - t (1 - c_t) |h|^2 + t |r|^2 (1 / c_t - 1),
+    without the last term, which does not depend on the network and is the only one that grows without bound as
+    t -> 1 (same gradients as "t_over_c" without a cap; the loss can be negative). Needs the "h" parametrisation
+    and no ``weight_cap``.
+    ``flow_times``: number of flow times per history in ``loss``. 1 - one t ~ U(0, 1) per history; K > 1 - K flow
+    times per history, one in each of the K equal slices of [0, 1), each with its own noise sample (the encoder runs
+    once per history, the guidance network K times).
     """
 
     def __init__(
@@ -136,11 +149,23 @@ class LikelihoodGuidanceModel(nn.Module):
         parametrization: str = "w",
         activation: str = "silu",
         prior_form: str = "velocity",
+        loss_weight: str = "none",
+        weight_cap: float | None = None,
+        flow_times: int = 1,
     ):
         super().__init__()
         if prior_form not in ("velocity", "score"):
             raise ValueError(f"unknown prior_form {prior_form!r}")
+        if loss_weight not in ("none", "t_squared", "t_over_c", "t_over_c_expanded"):
+            raise ValueError(f"unknown loss_weight {loss_weight!r}")
+        if loss_weight == "t_over_c_expanded" and (parametrization != "h" or weight_cap is not None):
+            raise ValueError("loss_weight 't_over_c_expanded' needs parametrization 'h' and no weight_cap")
+        if flow_times < 1:
+            raise ValueError(f"flow_times must be >= 1, got {flow_times}")
         self.prior_form = prior_form
+        self.loss_weight = loss_weight
+        self.weight_cap = weight_cap
+        self.flow_times = flow_times
         self.prior = prior.requires_grad_(False)
         self.encoder = encoder
         self.time_embed_dim = time_embed_dim
@@ -165,18 +190,36 @@ class LikelihoodGuidanceModel(nn.Module):
 
     def residual_loss(self, theta1: Tensor, theta0: Tensor, t: Tensor, history: Tensor) -> Tensor:
         """|| r - w ||^2, r = u_t - v_prior(theta_t), at theta_t = t theta1 + lambda_t theta0 for flow times t (B,) and
-        encoded histories (B, out_dim)."""
+        encoded histories (B, out_dim), weighted in t by ``loss_weight``."""
         t_ = t[:, None]
         lam, lam_sp = self.prior.lambda_t(t_), self.prior.lambda_sp_t(t_)
         theta_t = t_ * theta1 + lam * theta0
         u_t = theta1 + lam_sp / lam * theta0
         with torch.no_grad():
             v_prior, _ = self.prior(theta_t, t)
-        return F.mse_loss(self(theta_t, t, history), u_t - v_prior)
+        r = u_t - v_prior
+        if self.loss_weight == "t_over_c_expanded":
+            c_t = lam**2 - lam_sp * t_
+            _, h = self.w_and_h(theta_t, t, history)
+            return (t_ * (r - h) ** 2 - t_ * (1 - c_t) * h**2).mean()
+        w = self(theta_t, t, history)
+        if self.loss_weight == "none":
+            return F.mse_loss(w, r)
+        weight = t_**2 if self.loss_weight == "t_squared" else t_ / (lam**2 - lam_sp * t_)  # t^2 or t / c_t, (B, 1)
+        if self.weight_cap is not None:
+            weight = weight.clamp(max=self.weight_cap)
+        return (weight * (w - r) ** 2).mean()
 
     def loss(self, batch: tuple[Tensor, Tensor, Tensor]) -> Tensor:
-        """``residual_loss`` on joint samples (theta, eps, y), with t ~ U[0, 1] and theta0 ~ N(0, I)."""
+        """``residual_loss`` on joint samples (theta, eps, y), with theta0 ~ N(0, I) and ``flow_times`` flow times per
+        history: t ~ U[0, 1] for one, else one t in each of the K equal slices of [0, 1)."""
         theta1, eps, y = batch
+        history = self.encoder(y, eps)
+        K, B = self.flow_times, theta1.shape[0]
+        if K > 1:  # each history K times; the k-th copy gets t in [k / K, (k + 1) / K), kept below 1 (lambda_1 = 0)
+            theta1, history = theta1.repeat_interleave(K, 0), history.repeat_interleave(K, 0)
         theta0 = torch.randn_like(theta1)
         t = torch.rand(theta1.shape[0], device=theta1.device)
-        return self.residual_loss(theta1, theta0, t, self.encoder(y, eps))
+        if K > 1:
+            t = ((torch.arange(K, device=t.device).repeat(B) + t) / K).clamp(max=1 - 1e-6)
+        return self.residual_loss(theta1, theta0, t, history)

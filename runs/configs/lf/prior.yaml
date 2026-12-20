@@ -29,6 +29,9 @@ Q: 30
 q_min: 2
 normalize_y: false
 param: w
+loss_weight: none        # guidance loss weight in t: none, t_squared, t_over_c (1/b_t), t_over_c_expanded (needs param h)
+weight_cap: null         # upper limit of the weight; null = none
+flow_times: 1            # flow times per history in the guidance loss, one per slice of [0, 1)
 guidance_hidden_dims: null
 encoder: deepsets
 enc_hidden_dims: [128, 128]

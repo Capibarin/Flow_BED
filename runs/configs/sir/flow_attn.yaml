@@ -15,6 +15,9 @@ Q: 10                        # iDAD: T = 5 (main text) and T = 10
 q_min: 1
 normalize_y: true
 param: h
+loss_weight: none        # guidance loss weight in t: none, t_squared, t_over_c (1/b_t), t_over_c_expanded (needs param h)
+weight_cap: null         # upper limit of the weight; null = none
+flow_times: 1            # flow times per history in the guidance loss, one per slice of [0, 1)
 guidance_hidden_dims: [512, 512, 512, 512]
 encoder: attention
 enc_hidden_dims: [256, 256]

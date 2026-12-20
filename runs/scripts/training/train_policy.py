@@ -4,7 +4,8 @@ Simulators: location finding, the iDAD pharmacokinetic and SIR models and the li
 its settings come from the flow checkpoint (build_sim), so the same config keys serve all of them. The inverse PDE has
 its own script (runs/scripts/pde/train_pde_policy.py: latent flows, sensor-movement actions) and is rejected here.
 What differs between simulators is handled by the simulator: sim.prepare(device) (the SIR path bank),
-sim.order_design in the rollout (SIR: increasing measurement times) and sim.design_box, the range designs must stay in
+sim.order_design in the rollout (SIR: increasing measurement times; atmospheric source: sensor moves, bounded there,
+so design_bound null) and sim.design_box, the range designs must stay in
 (PK and SIR: (-1, 1), mapped to times), which the policy's design_bound (bound_type coord) must respect. The policy's Q
 may not exceed the flow's Q (longer histories than the flow was trained on).
 
@@ -15,9 +16,9 @@ adaptive experiments. All utilities target EIG = E[log p(theta | h)] - E[log p(t
 
 utility divergence  EIG = -E[div_x w(x, tau, h)] at x = tau * theta + lambda_tau * theta_0, tau ~ U[0, 1]
                       (the posterior flow contracts more than the prior flow), on the final history h_{1:q}: the
-                      policy minimises div w(x, tau, h_{1:q}) averaged over n_tau flow times per batch (each tau
-                      shared by the batch) with one theta_0 per sample and tau (exact divergence, or Hutchinson with
-                      one probe per sample and tau). The rollout is shared by all n_tau flow times.
+                      policy minimises div w(x, tau, h_{1:q}) averaged over n_tau flow times per batch with one
+                      theta_0 per sample and tau (exact divergence, or Hutchinson with one probe per sample and tau).
+                      The rollout is shared by all n_tau flow times.
 utility density     E[log q(theta | h_{1:q})] at the end of the rollout (Barber-Agakov lower bound on EIG), with
                       log q from the guided flow ODE (dopri5 by default, Hutchinson divergence by default, autograd).
 utility j_loss      omega_tau E||w||^2 at the same points as divergence (omega_tau = tau / c_tau): the plug-in
@@ -28,10 +29,39 @@ utility j_bound     J = omega_tau E[2 <w, r> - ||w||^2] with r = u_tau - v_prior
                       (equal at w = w*); no divergence. See flow_bed.pipeline.policy_loss.
 prior_field         (j_bound) the prior score in r: "learned" (the frozen prior network) or "gaussian" (analytic,
                       s = -x / (tau^2 + lambda_tau^2), exact for theta ~ N(0, I); J is then a certified bound).
-The rollout length is q = q_max, ramped from q_min to Q over the first 0.2% of the steps: the loss is -EIG of the
-whole rollout, the policy's objective for a fixed number of experiments.
-detach_policy_input the history the policy reads is detached: the loss reaches each design only through its own
-                      observation, not through the policy's later inputs.
+no_weighting        (j_bound; optional, default false) train on the unweighted FM loss ||r - w||^2 instead, i.e. -J
+                      without omega_tau (JADAI-style): no EIG bound, and on PK its policies reach ~0.07 nats less EIG
+                      and get stuck more often. Evaluation and checkpoint selection still use the weighted J.
+policy_term         (optional, default final) which histories the loss scores; q_max is ramped from q_min to Q over
+                      the first 0.2% of the steps.
+                      final: the final history h_{1:q} with q = q_max: -EIG of the whole rollout, the policy's
+                      objective for a fixed number of experiments.
+                      sum (flow-time utilities): the sum of the terms of every prefix h_{1:t}, t = 1..q, of a rollout
+                      of q ~ U{q_min, ..., q_max}, all at the same flow-time points: experiment s counts (q - s + 1)
+                      times, which favours early information. (JADAI's default: random length r ~ U{1, ..., R(n)}.)
+                      sum_fixed (flow-time utilities): the same sum over every prefix, but of a rollout of q = q_max
+                      (= Q after the warm-up): experiment s counts (Q - s + 1) times. (JADAI's fixed-length variant,
+                      better at the final horizon in their Appendix B.)
+                      final_random: the final term alone, but with q ~ U{q_min, ..., q_max}: experiment s counts once
+                      when q >= s, so the weights fall linearly instead of quadratically.
+                      Evaluation always scores full rollouts of Q, so the settings are compared on the same metric.
+greedy              (optional, default false; policy_term sum or sum_fixed, detach_policy_input,
+                      detach_previous_design) each observation's token is detached once its own step's history is
+                      formed: the term at step t trains only design t (its one-step information gain). Without it,
+                      the term at step t also reaches every earlier design through the history.
+detach_policy_input the policy's input carries no gradient to the earlier designs: the loss reaches each design through
+                      its own observation, not through the policy's later decisions (no nested backpropagation
+                      through time, as in JADAI). The flow's history the policy reads is detached; with own_encoder,
+                      the policy's encoder reads detached designs and observations and is still trained through the
+                      designs it proposes.
+detach_previous_design (optional, default true; with detach_policy_input) also detach the previous design that
+                      order_design builds on (SIR: increasing times; atmospheric source, incremental motion:
+                      r_t = r_{t-1} + step_t). false keeps that chain differentiable, so a design is credited for how
+                      it shifts the later designs, and only the policy's input is cut (JADAI's cut exactly).
+tau_sampling        (divergence and J utilities) how the n_tau flow times are drawn: "shared" - n_tau independent
+                      draws, each used for the whole batch; "stratified" - every rollout gets its own flow time in
+                      each of the n_tau equal slices of [0, tau_max) (same expectation, lower variance; not with
+                      tau_coarse).
 tau_max             (divergence and J utilities) tau ~ U[0, tau_max]: the information about theta blurred by noise of std
                       (1 - tau_max) / tau_max, which caps the reward for resolving theta beyond that scale;
                       tau_anneal_frac f raises tau_max linearly to 1 over the last f of the steps (the policy at the
@@ -79,15 +109,20 @@ from flow_bed.pipeline.policy_loss import (
     j_loss,
     rollout,
     spce_loss,
+    stratified_taus,
 )
 from flow_bed.pipeline.training import q_max_at
 from flow_bed.schemas import PolicyConfig
 
 
+def sum_terms(terms: list[torch.Tensor]) -> torch.Tensor:
+    """The loss of one history as it is; of several (policy_term: sum or sum_fixed, one per prefix h_{1:t}) their
+    sum."""
+    return terms[0] if len(terms) == 1 else torch.stack(terms).sum()
+
+
 def main(argv: list[str] | None = None) -> None:
     args = parse_config(PolicyConfig, argv, description=__doc__.split("\n")[0])
-    if args.own_encoder and args.detach_policy_input:
-        raise ConfigError("detach_policy_input would leave the policy's own encoder untrained")
     tau_options = [args.tau_coarse is not None, args.tau_max < 1 or args.tau_anneal_frac > 0]
     if sum(tau_options) > 1:
         raise ConfigError("tau_coarse and tau_max / tau_anneal_frac are mutually exclusive")
@@ -100,8 +135,21 @@ def main(argv: list[str] | None = None) -> None:
         raise ConfigError("n_tau must be at least 1, and more than 1 needs a flow-time utility")
     if args.prior_field == "gaussian" and args.utility != "j_bound":
         raise ConfigError("prior_field: gaussian is only used by utility: j_bound")
+    if args.no_weighting and args.utility != "j_bound":
+        raise ConfigError("no_weighting is only used by utility: j_bound")
+    prefixes = args.policy_term in ("sum", "sum_fixed")  # the loss scores every prefix h_{1:t}
+    if prefixes and not flow_time:
+        raise ConfigError(f"policy_term: {args.policy_term} needs a flow-time utility (divergence, j_loss, j_bound)")
+    if not args.detach_previous_design and not args.detach_policy_input:
+        raise ConfigError("detach_previous_design: false is only used with detach_policy_input: true")
+    if args.greedy and (not prefixes or not args.detach_policy_input or not args.detach_previous_design):
+        raise ConfigError("greedy needs policy_term: sum or sum_fixed, detach_policy_input: true and "
+                          "detach_previous_design: true "
+                          "(else design t reaches the later terms through the policy's next input or the next design)")
     if args.eval_every is not None and min(args.eval_every, args.eval_batch, args.eval_n_tau) < 1:
         raise ConfigError("eval_every, eval_batch and eval_n_tau must be positive")
+    if args.tau_sampling == "stratified" and args.tau_coarse is not None:
+        raise ConfigError("tau_sampling: stratified draws uniform flow times; it cannot be used with tau_coarse")
     if args.tau_coarse is not None and sum(args.tau_mix) > 1:
         raise ConfigError("tau_mix [W, N] needs W + N <= 1")
     cfg = {**vars(args), "flow_ckpt": str(args.flow_ckpt), "out": str(args.out), "log_csv": str(args.log_csv),
@@ -226,26 +274,37 @@ def main(argv: list[str] | None = None) -> None:
             shutil.copy(args.out, args.out.with_name(args.out.stem + "_before_anneal.pt"))
         frac = max(0.0, (step - anneal_start) / max(total - anneal_start, 1)) if args.tau_anneal_frac > 0 else 0.0
         tau_max = args.tau_max + (1 - args.tau_max) * frac
-        q = q_max_at(step, args.q_min, args.Q, warmup)  # rollout length
+        q_max = q_max_at(step, args.q_min, args.Q, warmup)
+        fixed = args.policy_term in ("final", "sum_fixed")
+        q = q_max if fixed else int(torch.randint(args.q_min, q_max + 1, ()))  # rollout length
         theta = sim.sample_prior(args.batch, dev)
         if flow_time:
-            taus = torch.cat([draw_tau(step, tau_max).reshape(1).to(dev) for _ in range(args.n_tau)])
+            if args.tau_sampling == "stratified":
+                taus = stratified_taus(args.n_tau, args.batch, tau_max, dev)  # (n_tau, B)
+            else:
+                taus = torch.cat([draw_tau(step, tau_max).reshape(1).to(dev) for _ in range(args.n_tau)])
             point = flow_time_point(prior, theta, taus)  # drawn before the rollout
 
         # Rollout
         if args.utility == "spce":
             history, eps, y = rollout(policy, guidance.encoder, sim, theta, q,
-                                      detach_policy_input=args.detach_policy_input, return_data=True)
+                                      detach_policy_input=args.detach_policy_input,
+                                      detach_previous_design=args.detach_previous_design, return_data=True)
         else:
-            history = rollout(policy, guidance.encoder, sim, theta, q, detach_policy_input=args.detach_policy_input)
+            history = rollout(policy, guidance.encoder, sim, theta, q, detach_policy_input=args.detach_policy_input,
+                              detach_previous_design=args.detach_previous_design, greedy=args.greedy,
+                              prefixes=prefixes)
+
+        hs = list(history) if prefixes else [history]  # every prefix h_{1:t}, or the final one
 
         # Loss computation
         if args.utility == "divergence":
-            loss = divergence_loss(guidance, point, history, divergence=args.divergence)
+            loss = sum_terms([divergence_loss(guidance, point, h, divergence=args.divergence) for h in hs])
         elif args.utility == "j_loss":
-            loss = j_loss(guidance, prior, point, history)
+            loss = sum_terms([j_loss(guidance, prior, point, h) for h in hs])
         elif args.utility == "j_bound":
-            loss = j_bound_loss(guidance, prior, point, history, prior_field=args.prior_field)
+            loss = sum_terms([j_bound_loss(guidance, prior, point, h, prior_field=args.prior_field,
+                                           weighted=not args.no_weighting) for h in hs])
         elif args.utility == "spce":
             loss = spce_loss(sim, theta, eps, y, args.spce_L)
         else:

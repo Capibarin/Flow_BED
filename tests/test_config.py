@@ -108,6 +108,10 @@ def test_flow_settings_model_follows_the_simulator():
         ("sir/policy_div.yaml", PolicyConfig),
         ("toy/flow_attn.yaml", FlowSettings),
         ("toy/policy_div.yaml", PolicyConfig),
+        ("atmos/flow_attn_free.yaml", FlowSettings),
+        ("atmos/flow_attn_incremental.yaml", FlowSettings),
+        ("atmos/policy_div_free.yaml", PolicyConfig),
+        ("atmos/policy_div_incremental.yaml", PolicyConfig),
     ],
 )
 def test_repository_configs_match_their_settings(config, schema):
