@@ -1,5 +1,6 @@
 # Hodgkin-Huxley policy, final term: the matching utility of the full history (after the last sweep) only; the
-# design gradient is a finite difference in the current of each sweep, later sweeps unchanged.
+# design gradient is a finite difference in the current of each sweep, the later sweeps chosen again by the policy
+# (--detach-history on the command line leaves them unchanged).
 # --flow-ckpt, --fd-step (uA/cm^2; the grid uses 5% and 10% of the current range), --match-weight and --out are
 # given on the command line.
 # runs/scripts/training/train_hh_policy.py --config runs/configs/hh/policy_final.yaml --flow-ckpt FLOW.pt \

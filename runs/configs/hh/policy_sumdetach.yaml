@@ -1,12 +1,13 @@
 # Hodgkin-Huxley policy, sum of the terms: the matching utilities of the histories after every sweep; the
 # design gradient is a finite difference in the current of each sweep, later sweeps unchanged (the policy input is
-# detached, as in policy_final.yaml).
+# detached).
 # --flow-ckpt, --fd-step (uA/cm^2; the grid uses 5% and 10% of the current range), --match-weight and --out are
 # given on the command line.
 # runs/scripts/training/train_hh_policy.py --config runs/configs/hh/policy_sumdetach.yaml --flow-ckpt FLOW.pt \
 #     --fd-step 1.0 --match-weight inv_b t_squared none --out "DIR/sum_detach_{weight}_NAME.pt"
 flow_ckpt: null
 policy_term: sum
+detach_history: true
 sweeps: 5
 fd_step: null
 flow_times: 32

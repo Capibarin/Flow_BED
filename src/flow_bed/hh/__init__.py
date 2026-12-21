@@ -1,5 +1,7 @@
 from flow_bed.hh.builders import (
+    FixedDesign,
     build_hh_flow,
+    continue_rollout,
     current_of,
     data_range,
     eps_of,
@@ -14,8 +16,10 @@ from flow_bed.hh.builders import (
 from flow_bed.hh.evaluation import ba_gain, matching_draws, oracle_sweeps, path_bound
 
 __all__ = [
+    "FixedDesign",
     "ba_gain",
     "build_hh_flow",
+    "continue_rollout",
     "current_of",
     "data_range",
     "eps_of",

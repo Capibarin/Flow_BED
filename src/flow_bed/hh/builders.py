@@ -69,6 +69,21 @@ def current_of(u: Tensor, current_range) -> Tensor:
     return lo + (hi - lo) * torch.sigmoid(u)
 
 
+class FixedDesign(torch.nn.Module):
+    """A design that ignores the history: one learned current per sweep, the same for every cell.
+
+    Stands in for a policy head in ``rollout``; ``raw`` (sweeps,) is the unbounded output, started so that the
+    currents are uniform in the range.
+    """
+
+    def __init__(self, sweeps: int):
+        super().__init__()
+        self.raw = torch.nn.Parameter(torch.logit(torch.rand(sweeps).clamp(0.02, 0.98)))
+
+    def forward(self, hist: Tensor, s: int) -> Tensor:
+        return self.raw[s].expand(hist.shape[0], 1)
+
+
 def log_features(y: Tensor) -> Tensor:
     """Raw features -> features with the logarithm of the baseline sd."""
     y = y.clone()
@@ -126,7 +141,7 @@ def load_flow(path, device) -> tuple[PriorFlowModel, LikelihoodGuidanceModel, di
 def rollout(nets: dict, enc, cfg: dict, theta: Tensor, sweeps: int, seed: int, fd_step: dict | None = None):
     """Roll several policies out on the same cells with the same noise, one simulator call per sweep.
 
-    ``nets`` {name: policy head}: I_s = current_of(net(encoded history of sweeps 1..s-1)). ``fd_step`` {name: h}
+    ``nets`` {name: policy head}: I_s = current_of(net(encoded history of sweeps 1..s-1)), or a FixedDesign. ``fd_step`` {name: h}
     (training): every sweep is also simulated at I_s + h and I_s - h (kept inside the range), with the noise of the
     sweep at I_s. Returns {name: dict} with
       I      [sweeps] currents (B,), with the graph of the policy head (its input, the history, carries no gradient)
@@ -140,7 +155,8 @@ def rollout(nets: dict, enc, cfg: dict, theta: Tensor, sweeps: int, seed: int, f
         for k, net in nets.items():
             toks = out[k]["tok"]
             hist = enc.pool(torch.cat(toks, 1) if toks else torch.zeros(B, 0, enc.embed_dim, device=dev))
-            I = current_of(net(hist.detach()), rng)[:, 0]
+            raw = net(hist, s) if isinstance(net, FixedDesign) else net(hist.detach())
+            I = current_of(raw, rng)[:, 0]
             out[k]["I"].append(I)
             Id = I.detach()
             blocks.append((k, "tok", Id))
@@ -155,4 +171,32 @@ def rollout(nets: dict, enc, cfg: dict, theta: Tensor, sweeps: int, seed: int, f
             y = network_input(y, cfg)
             for j, (k, tag, I) in enumerate(blocks):
                 out[k][tag].append(enc.tokens(y[j * B : (j + 1) * B, None], eps_of(I, rng)[:, None]))
+    return out
+
+
+@torch.no_grad()
+def continue_rollout(nets: dict, enc, cfg: dict, theta: Tensor, ro: dict, sweeps: int, seed: int) -> dict:
+    """Continue the shifted sweeps of ``rollout(..., fd_step)`` to the end of the rollout, the policy reacting to them.
+
+    For every sweep s and both shifts, the sweeps after s are chosen by the policy from the history with sweep s at
+    I_s + h (I_s - h) and simulated with the noise of the unshifted rollout ``ro`` (same ``theta`` and ``seed``), one
+    simulator call per sweep for all of them. Returns {name: {"tok_p": [sweeps] lists, "tok_m": ...}}: the tokens of
+    the sweeps s+1.. that follow the shifted sweep s (the last list is empty).
+    """
+    rng, B, dev = cfg["current_range"], theta.shape[0], theta.device
+    out = {k: {tag: [[] for _ in range(sweeps)] for tag in ("tok_p", "tok_m")} for k in nets}
+    for s2 in range(1, sweeps):
+        blocks = []
+        for k, net in nets.items():
+            for s in range(s2):
+                for tag in ("tok_p", "tok_m"):
+                    hist = enc.pool(torch.cat(ro[k]["tok"][:s] + [ro[k][tag][s]] + out[k][tag][s], 1))
+                    raw = net(hist, s2) if isinstance(net, FixedDesign) else net(hist)
+                    blocks.append((k, tag, s, current_of(raw, rng)[:, 0]))
+        n = len(blocks)
+        y = hh.observe(theta.repeat(n, 1), torch.cat([b[3] for b in blocks]), seed=seed + 2 * s2,
+                       noise_idx=torch.arange(B, device=dev).repeat(n))
+        y = network_input(y, cfg)
+        for j, (k, tag, s, I) in enumerate(blocks):
+            out[k][tag][s].append(enc.tokens(y[j * B : (j + 1) * B, None], eps_of(I, rng)[:, None]))
     return out

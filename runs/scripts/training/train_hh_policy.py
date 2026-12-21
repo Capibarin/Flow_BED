@@ -2,18 +2,23 @@
 train_lf_policy.py and train_sir_policy.py and the design gradient by finite differences in the current.
 
 Policy: I_s = lo + (hi - lo) sigmoid(net(encoded history of sweeps 1..s-1)), [lo, hi] the current range of the flow;
-only net is trained (frozen flow and encoder) and its input is detached. A rollout has --sweeps sweeps.
+only net is trained (frozen flow and encoder). A rollout has --sweeps sweeps.
 Utility of a history h after n sweeps, for the true parameters z of the cell: the matching loss
   L_n = E_t[weight_t |r - w(x_t, t, h)|^2],   r = u_t - v_prior(x_t, t),
 with --flow-times flow times per cell, one in each equal slice of (0, 1), each with its own noise sample, and
 --match-weight inv_b (weight 1 / b_t = t / c_t; the loss is then written as 1 / b_t (|w|^2 - 2 r . w), the negative
 of our bound), t_squared or none.
 Design gradient: the simulator is not differentiated. Every sweep s is simulated at I_s, I_s + h and I_s - h
-(--fd-step h in uA/cm^2, kept inside the range) with the same noise, and
-  slope_s,n = (L_n(history with sweep s at I_s + h) - L_n(... at I_s - h)) / (I+ - I-),   later sweeps unchanged.
-The policy is updated with the surrogate sum over (s, n) of stopgrad(slope_s,n) I_s:
+(--fd-step h in uA/cm^2, kept inside the range) with the same noise; the sweeps after a shifted sweep are chosen
+again by the policy from the shifted history and simulated again with the noise they had, and
+  slope_s,n = (L_n(history from sweep s at I_s + h) - L_n(... at I_s - h)) / (I+ - I-)
+is the total derivative of L_n in I_s. The policy is updated with the surrogate sum over (s, n) of
+stopgrad(slope_s,n) I_s, the gradient of L_n with the history attached to the later sweeps:
   --policy-term final   n = --sweeps only: the final term on the full history
-  --policy-term sum     every n >= s: the sum over the history lengths (detached, as the policy input always is)
+  --policy-term sum     every n >= s: the sum over the history lengths
+A step simulates sweeps x (sweeps + 2) sweeps per cell.
+--detach-history leaves the later sweeps as they were (the policy input is detached: the slope leaves out that
+the later sweeps would have been chosen differently); a step then simulates 3 x sweeps sweeps per cell.
 Several weights (--match-weight inv_b t_squared none) train one policy each in the same process, on the same cells,
 noise and flow times, with one simulator call per sweep for all of them (the simulator is the cost of a step); --out
 must then contain {weight}, replaced by invb, t2 and none.
@@ -22,6 +27,8 @@ every step (the matching loss of the full history at the chosen currents) and <o
 steps on fixed held-out cells: our bound in nats (path bound with the learned prior velocity, 64 flow times) for the
 policy and for uniformly random currents on the same cells and noise, and the mean and the spread across cells of the
 current of every sweep.
+--fixed trains a design that ignores the history instead of a policy: one current per sweep, the same for every
+cell, started uniformly in the range (by --seed) and updated with the same surrogate.
 --config file.yaml sets the defaults of the arguments (runs/configs/hh).
 
     python runs/scripts/training/train_hh_policy.py --config runs/configs/hh/policy_final.yaml \
@@ -39,7 +46,16 @@ from pathlib import Path
 import torch
 
 from flow_bed.config import parse_args
-from flow_bed.hh import eps_of, load_flow, matching_draws, network_input, rollout, theta_to_z
+from flow_bed.hh import (
+    FixedDesign,
+    continue_rollout,
+    eps_of,
+    load_flow,
+    matching_draws,
+    network_input,
+    rollout,
+    theta_to_z,
+)
 from flow_bed.models.flow_matching import MLP
 from flow_bed.simulators import hh
 
@@ -60,6 +76,10 @@ def main() -> None:
     p.add_argument("--batch", type=int, default=256)
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--warmup", type=float, default=0.02, help="share of the steps used for the warm-up to --lr")
+    p.add_argument("--fixed", action="store_true",
+                   help="no policy network: one learned current per sweep, the same for every cell")
+    p.add_argument("--detach-history", action="store_true",
+                   help="the slope leaves out the reaction of the policy in the later sweeps (input detached)")
     p.add_argument("--policy-hidden-dims", type=int, nargs="+", default=[128, 128, 128, 128])
     p.add_argument("--val-every", type=int, default=500)
     p.add_argument("--val-cells", type=int, default=1024)
@@ -69,6 +89,7 @@ def main() -> None:
     args = parse_args(p)
     if args.flow_ckpt is None or args.fd_step is None:
         p.error("--flow-ckpt and --fd-step are required (as flags or in the config)")
+    attach = not (args.detach_history or args.fixed)  # a fixed design does not react to the history
     weights = list(dict.fromkeys(args.match_weight))
     if len(weights) > 1 and "{weight}" not in args.out:
         p.error("--out must contain {weight} when several weights are trained")
@@ -82,7 +103,8 @@ def main() -> None:
     outs = {w: Path(args.out.replace("{weight}", WEIGHT_NAMES[w])) for w in weights}
     cfgs = {w: {**vars(args), "flow_ckpt": str(args.flow_ckpt), "out": str(outs[w]), "match_weight": w,
                 "model": "hh", "current_range": rng} for w in weights}
-    nets = {w: MLP(enc.out_dim, list(args.policy_hidden_dims), 1, "silu").to(dev) for w in weights}
+    nets = {w: (FixedDesign(Q) if args.fixed else MLP(enc.out_dim, list(args.policy_hidden_dims), 1, "silu")).to(dev)
+            for w in weights}
     opts = {w: torch.optim.Adam(nets[w].parameters(), lr=args.lr) for w in weights}
     scheds = {w: torch.optim.lr_scheduler.OneCycleLR(opts[w], max_lr=args.lr, div_factor=20.0, final_div_factor=20.0,
                                                      total_steps=args.steps, pct_start=args.warmup) for w in weights}
@@ -139,7 +161,8 @@ def main() -> None:
         toks = [enc.tokens(network_input(hh.observe(vth, v_rand[:, s], seed=900_000_000 + 2 * s), fcfg)[:, None],
                            eps_of(v_rand[:, s], rng)[:, None]) for s in range(Q)]
         rand_bound = val_bound(pool(toks))
-    print(f"currents [{rng[0]:g}, {rng[1]:g}], {Q} sweeps, term {args.policy_term}, fd step {args.fd_step:g}, "
+    term = args.policy_term + ("" if attach else " with the history detached")
+    print(f"currents [{rng[0]:g}, {rng[1]:g}], {Q} sweeps, term {term}, fd step {args.fd_step:g}, "
           f"weights {' '.join(weights)}; validation bound of random currents {rand_bound:.3f} nats", flush=True)
 
     files, logs, vals = [], {}, {}
@@ -179,11 +202,13 @@ def main() -> None:
         with torch.no_grad():
             dr = matching_draws(prior, theta_to_z(theta), M)
         ro = rollout(nets, enc, fcfg, theta, Q, seed, fd)
+        br = continue_rollout(nets, enc, fcfg, theta, ro, Q, seed) if attach else None
         for w in weights:
             st = ro[w]
             with torch.no_grad():
-                Hp, Hm = (torch.stack([pool(st["tok"][:s] + [st[tag][s]] + st["tok"][s + 1 : n]) for s, n in pairs])
-                          for tag in ("tok_p", "tok_m"))
+                Hp, Hm = (torch.stack([pool(st["tok"][:s] + [st[tag][s]]
+                                            + (br[w][tag][s][: n - s - 1] if br else st["tok"][s + 1 : n]))
+                                       for s, n in pairs]) for tag in ("tok_p", "tok_m"))
                 L = match_loss(w, torch.cat([Hp, Hm, pool(st["tok"])[None]]), dr)
                 d = torch.nan_to_num(L[: len(pairs)] - L[len(pairs) : -1])
             loss = sum((d[i] / st["width"][s] * st["I"][s]).mean() for i, (s, n) in enumerate(pairs))

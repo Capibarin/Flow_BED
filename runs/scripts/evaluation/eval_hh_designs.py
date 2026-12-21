@@ -31,6 +31,7 @@ from pathlib import Path
 import torch
 
 from flow_bed.hh import (
+    FixedDesign,
     ba_gain,
     data_range,
     eps_of,
@@ -90,7 +91,8 @@ def main() -> None:
             ck = torch.load(path, map_location=dev)
             pc = ck["config"]
             assert pc["current_range"] == rng, f"{path} is for currents {pc['current_range']}, the flow for {rng}"
-            nets[name] = MLP(enc.out_dim, list(pc["policy_hidden_dims"]), 1, "silu").to(dev)
+            nets[name] = (FixedDesign(pc["sweeps"]) if pc.get("fixed")
+                          else MLP(enc.out_dim, list(pc["policy_hidden_dims"]), 1, "silu")).to(dev)
             nets[name].load_state_dict(ck["policy"])
             sweeps[name] = pc["sweeps"]
         for qs in sorted(set(sweeps.values())):  # one rollout for the policies of each number of sweeps

@@ -7,7 +7,8 @@
 #   96 policies with the matching utility, 32 stratified flow times, batch 256, 10,000 steps, seed 42, in 32 jobs of
 #   3 (the three weights in one process, hh_policy.sbatch):
 #     2 ranges   0-10 (r10), 0-5 (r5)
-#   x 2 terms    final term on the full history (policy_final.yaml), sum over the sweeps (policy_sumdetach.yaml)
+#   x 2 terms    final term on the full history (policy_final.yaml), sum over the sweeps (policy_sumdetach.yaml),
+#                both with the policy input detached (--detach-history)
 #   x 2 lr       1e-3, 1e-4
 #   x 2 steps    of the finite difference in the current: 5% (h5) and 10% (h10) of the range, i.e. 0.5 and 1.0
 #                uA/cm^2 for 0-10, 0.25 and 0.5 for 0-5
@@ -55,7 +56,7 @@ for HI in 10 5; do
       h=$(awk "BEGIN {print $HI * $pct / 100}")
       for lr in 1e-3 1e-4; do
         ARGS="--fd-step $h --lr $lr --sweeps $sweeps"
-        policies final lr${lr}_h${pct}_q$sweeps policy_final "$ARGS"
+        policies final lr${lr}_h${pct}_q$sweeps policy_final "$ARGS --detach-history"
         policies sum_detach lr${lr}_h${pct}_q$sweeps policy_sumdetach "$ARGS"
       done
     done

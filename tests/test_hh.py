@@ -12,7 +12,7 @@ from flow_bed.hh import (
     matching_draws,
     network_input,
 )
-from flow_bed.hh.builders import build_hh_flow, rollout, theta_to_z, z_to_theta
+from flow_bed.hh.builders import build_hh_flow, continue_rollout, rollout, theta_to_z, z_to_theta
 from flow_bed.models.flow_matching import MLP
 from flow_bed.simulators import hh
 
@@ -92,3 +92,21 @@ def test_rollout_stays_in_range_and_shares_noise():
         assert len(ro[k]["tok_p"]) == 2 and ro[k]["tok"][0].shape == (4, 1, 8)
         assert all((w > 0).all() and (w <= 2.0 + 1e-5).all() for w in ro[k]["width"])
     assert torch.equal(ro["a"]["tok"][1], ro["b"]["tok"][1])  # equal policies see the same noise
+
+
+def test_continued_rollout_follows_the_policy():
+    torch.manual_seed(0)
+    _, guidance = build_hh_flow(CFG)
+    enc = guidance.encoder
+    nets = {"a": MLP(enc.out_dim, [8], 1, "silu"), "c": MLP(enc.out_dim, [8], 1, "silu")}
+    for q in list(nets["c"].parameters())[:-1]:  # a policy that ignores its input: only the last bias is left
+        torch.nn.init.zeros_(q)
+    theta = hh.sample_prior(4, seed=3)
+    ro = rollout(nets, enc, CFG, theta, 3, seed=5, fd_step={"a": 1.0, "c": 1.0})
+    br = continue_rollout(nets, enc, CFG, theta, ro, 3, seed=5)
+    for k in nets:
+        assert [len(v) for v in br[k]["tok_p"]] == [2, 1, 0] and br[k]["tok_m"][0][0].shape == (4, 1, 8)
+    # the later sweeps of a policy that does not react are the sweeps of the unshifted rollout, noise included
+    assert torch.allclose(br["c"]["tok_p"][0][1], ro["c"]["tok"][2], atol=1e-5)
+    assert torch.allclose(br["c"]["tok_m"][1][0], ro["c"]["tok"][2], atol=1e-5)
+    assert not torch.allclose(br["a"]["tok_p"][0][1], ro["a"]["tok"][2], atol=1e-5)
