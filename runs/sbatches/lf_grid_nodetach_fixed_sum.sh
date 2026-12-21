@@ -5,16 +5,18 @@
 # must exist:
 #   final30_nodetach_<w>, final10_nodetach_<w>   the final term without --detach-policy-input: a design is also
 #                                                trained through the later designs that the policy chooses from it
-#   sum30_detach_<w>                             the detached sum with a fixed number of steps, q = 30 for every
-#                                                batch (--q-min 30 --Q 30), instead of q ~ U{2, ..., 30}
-# with <w> = invb, t2, none: 9 policies per guidance = 18 policies, trained with the guidance's batch size, 32 flow
+#   sum30_detach_<w>, sum10_detach_<w>           the detached sum with a fixed number of steps, q = 30 or q = 10 for
+#                                                every batch (--q-min 30 --Q 30, --q-min 10 --Q 10), instead of
+#                                                q ~ U{2, ..., 30}
+# with <w> = invb, t2, none: 12 policies per guidance = 24 policies, trained with the guidance's batch size, 32 flow
 # times and --lr 1e-3 (LR sets another peak). They are saved to new folders, checkpoints/lf_runs/tc_b<batch>_k32_set2,
 # which hold a link to the guidance of tc_b<batch>_k32.
 # The two final policies of a guidance and a weight share one GPU (lf_policy_pair.sbatch); the sums run alone and are
-# submitted last: 12 jobs. A sum with q = 30 for every batch costs about twice the sum with a random q, which took
-# up to 23 h with batch 1024: SUM_TIME sets the time limit of the sums (default: that of lf_policy.sbatch), e.g.
-# SUM_TIME=48:00:00. WEIGHTS="t_squared none" leaves out a weight. Training only, to be evaluated afterwards. Seed 43.
-# From the repository root:  bash runs/sbatches/lf_grid_nodetach_sum30.sh
+# submitted last: 18 jobs. A sum with q = 30 for every batch costs about twice the sum with a random q, which took
+# up to 23 h with batch 1024: SUM_TIME sets the time limit of the sums with q = 30 (default: that of
+# lf_policy.sbatch), e.g. SUM_TIME=48:00:00. WEIGHTS="t_squared none" leaves out a weight. Training only, to be
+# evaluated afterwards. Seed 43.
+# From the repository root:  bash runs/sbatches/lf_grid_nodetach_fixed_sum.sh
 set -e
 
 BATCHES="256 1024"
@@ -55,8 +57,10 @@ for b in $BATCHES; do
   RUN=tc_b${b}_k${K}_set2
   for w in $WEIGHTS; do
     T=$(tag $w)
-    RUN=$RUN POLICY=sum30_detach_${T}_lr$LR \
-    POLICY_ARGS="$POLICY_COMMON --q-min 30 --Q 30 --detach-policy-input --match-weight $w --batch $b --policy-term sum" \
+    ARGS="$POLICY_COMMON --detach-policy-input --match-weight $w --batch $b --policy-term sum"
+    RUN=$RUN POLICY=sum10_detach_${T}_lr$LR POLICY_ARGS="$ARGS --q-min 10 --Q 10" \
+      sbatch --job-name=lf_sum10_${T}_b$b runs/sbatches/lf_policy.sbatch
+    RUN=$RUN POLICY=sum30_detach_${T}_lr$LR POLICY_ARGS="$ARGS --q-min 30 --Q 30" \
       sbatch ${SUM_TIME:+--time=$SUM_TIME} --job-name=lf_sum30_${T}_b$b runs/sbatches/lf_policy.sbatch
   done
 done
