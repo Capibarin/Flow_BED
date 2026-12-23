@@ -12,6 +12,7 @@ from flow_bed.schemas import (
     JointConfig,
     LocationFindingFlowConfig,
     PolicyConfig,
+    PolicyEvalConfig,
     ToyConfig,
 )
 
@@ -105,6 +106,7 @@ def test_flow_settings_model_follows_the_simulator():
         ("pk/policy_q5_jbound.yaml", PolicyConfig),
         ("pk/policy_q5_jbound_long.yaml", PolicyConfig),
         ("pk/policy_q5_spce.yaml", PolicyConfig),
+        ("pk/eval_policy_finetuned.yaml", PolicyEvalConfig),
         ("sir/policy_div.yaml", PolicyConfig),
         ("toy/flow_attn.yaml", FlowSettings),
         ("toy/policy_div.yaml", PolicyConfig),

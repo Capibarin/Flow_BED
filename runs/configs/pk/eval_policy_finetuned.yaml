@@ -1,0 +1,32 @@
+# Fixed PK policies (Q = 5) scored by the J-bound of a posterior fine-tuned on each policy's own rollouts, starting
+# from the final checkpoint of runs/configs/pk/flow_q5.yaml (no further pre-training on random histories).
+#   python runs/scripts/evaluation/eval_policy_finetuned.py --config runs/configs/pk/eval_policy_finetuned.yaml
+policies:
+- checkpoints/pk_policy_q5_jbound_best.pt
+- checkpoints/pk_policy_q5_spce_best.pt
+init_flow: checkpoints/pk_flow_q5.pt   # pre-trained posterior; null = new flow from flow_config
+flow_config: null                      # train_flow.py YAML of a new flow (simulator, architecture)
+prior_steps: null                      # new flow only: training steps of its prior
+Q: 5
+# 1) pre-training on random histories (shared by all policies); 0 = skip
+pretrain_steps: 0
+pretrain_q_min: 1
+pretrain_lr: 1.0e-3
+# 2) fine-tuning on each policy's rollouts
+finetune_steps: 20000
+finetune_lr: 1.0e-4
+random_fraction: 0.0                   # share of each batch with random designs instead of policy rollouts
+batch: 256
+log_every: 1000
+eval_every: 5000                       # null = only before and after fine-tuning
+# 3) evaluation
+eval_metrics: [j_bound, spce, snmc]    # must contain j_bound; spce / snmc / true_eig only after fine-tuning
+prior_field: gaussian                  # PK: theta ~ N(0, I), so the analytic prior field gives a certified bound
+eval_batch: 2048
+eval_repeats: 5
+eval_n_tau: 20
+eval_spce_L: 1000
+out_dir: outputs/pk_eval_policy_finetuned
+save_flows: true
+device: cuda
+seed: 0

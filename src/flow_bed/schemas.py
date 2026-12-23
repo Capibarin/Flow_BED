@@ -188,6 +188,42 @@ class PolicyConfig(ScriptConfig):
     seed: int
 
 
+FinetuneEvalMetric = Literal["j_bound", "eig_j", "eig_div", "spce", "snmc", "true_eig"]  # EvalMetric without ba
+
+
+class PolicyEvalConfig(ScriptConfig):
+    """runs/scripts/evaluation/eval_policy_finetuned.py: fixed policies scored by a posterior fine-tuned on their
+    rollouts (J-bound)."""
+
+    policies: list[Path]  # train_policy.py checkpoints; each is evaluated with its own fine-tuned copy of the posterior
+    init_flow: Path | None  # pre-trained posterior (train_flow.py checkpoint: simulator, architecture, weights) to
+    # start from; null = a new flow built from flow_config
+    flow_config: Path | None  # train_flow.py YAML (simulator, architecture) of a new flow; null with init_flow
+    prior_steps: int | None  # new flow: training steps of its prior (flow_config's lr and batch); null with init_flow
+    Q: int  # experiments per rollout (fine-tuning and evaluation), the same for every policy
+    pretrain_steps: int  # step 1: guidance on random histories of q ~ U{pretrain_q_min, ..., Q} designs; 0 = skip
+    pretrain_q_min: int
+    pretrain_lr: float  # max lr of the one-cycle schedule
+    finetune_steps: int  # step 2: guidance on the policy's rollouts of Q experiments, per policy
+    finetune_lr: float  # max lr of the one-cycle schedule
+    random_fraction: float  # share of each fine-tuning batch with random designs instead of policy rollouts; 0 = none
+    batch: int  # histories per training step (pre-training and fine-tuning)
+    log_every: int  # print the training loss every this many steps
+    eval_every: int | None  # also evaluate during fine-tuning every this many steps (a multiple of log_every); null =
+    # only before and after fine-tuning
+    eval_metrics: list[FinetuneEvalMetric]  # must contain j_bound; spce, snmc and true_eig (independent of the flow)
+    # are computed after fine-tuning only (flow_bed.pipeline.policy_eval)
+    prior_field: Literal["learned", "gaussian"]  # prior field of j_bound (gaussian: analytic, theta ~ N(0, I))
+    eval_batch: int  # rollouts per validation set
+    eval_repeats: int  # independent validation sets; the estimate is their mean, with its standard error
+    eval_n_tau: int  # flow times of the flow-time metrics (midpoint grid on [0, 1])
+    eval_spce_L: int | None  # contrastive samples of spce and snmc; null if neither is evaluated
+    out_dir: Path  # results.json, eval.csv and (save_flows) the fine-tuned flows
+    save_flows: bool  # save the pre-trained flow and each policy's fine-tuned flow to out_dir
+    device: str
+    seed: int
+
+
 class JointConfig(ScriptConfig):
     """runs/scripts/training/train_lf_joint.py: policy and posterior trained jointly."""
 
