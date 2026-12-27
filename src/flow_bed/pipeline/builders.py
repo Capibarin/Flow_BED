@@ -17,6 +17,7 @@ from flow_bed.simulators.base import Simulator
 from flow_bed.simulators.inverse_pde import InversePDE
 from flow_bed.simulators.linear_gaussian import LinearGaussian
 from flow_bed.simulators.location_finding import LocationFinding
+from flow_bed.simulators.minflux import Minflux
 from flow_bed.simulators.pharmacokinetic import Pharmacokinetic
 from flow_bed.simulators.sir import SIR
 
@@ -37,6 +38,7 @@ PDE_KEYS = (
     "operator_cache",
 )
 SIR_KEYS = {"n_paths": "n_paths", "sde_dt": "sde_dt", "save_dt": "save_dt", "path_seed": "seed"}  # config -> SIR
+MINFLUX_KEYS = ("pattern", "counts")
 ENCODER_KEYS = (
     "encoder",
     "enc_hidden_dims",
@@ -63,7 +65,9 @@ def build_sim(cfg: dict) -> Simulator:
         return SIR(**{arg: cfg[k] for k, arg in SIR_KEYS.items() if cfg.get(k) is not None})
     if name == "atmospheric_source":
         return AtmosphericSource(motion=cfg["motion"])
-    raise ValueError(f"Unknown simulator {name!r}; choose 'location_finding', 'inverse_pde', 'pharmacokinetic', 'sir', 'atmospheric_source' or 'linear_gaussian'")
+    if name == "minflux":
+        return Minflux(**{k: cfg[k] for k in MINFLUX_KEYS if cfg.get(k) is not None})
+    raise ValueError(f"Unknown simulator {name!r}; choose 'location_finding', 'inverse_pde', 'pharmacokinetic', 'sir', 'atmospheric_source', 'minflux' or 'linear_gaussian'")
 
 
 def validate_prior_config(cfg: dict, prior_cfg: dict) -> None:

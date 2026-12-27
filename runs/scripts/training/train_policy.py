@@ -1,13 +1,16 @@
 """Stage 2: train the design policy on top of the frozen flow from runs/scripts/training/train_flow.py.
 
-Simulators: location finding, the iDAD pharmacokinetic and SIR models and the linear-Gaussian toy; the simulator and
-its settings come from the flow checkpoint (build_sim), so the same config keys serve all of them. The inverse PDE has
-its own script (runs/scripts/pde/train_pde_policy.py: latent flows, sensor-movement actions) and is rejected here.
+Simulators: location finding, the iDAD pharmacokinetic and SIR models, atmospheric source inversion, iterative
+MINFLUX and the linear-Gaussian toy; the simulator and its settings come from the flow checkpoint (build_sim), so the
+same config keys serve all of them. The inverse PDE has its own script (runs/scripts/pde/train_pde_policy.py: latent
+flows, sensor-movement actions) and is rejected here.
 What differs between simulators is handled by the simulator: sim.prepare(device) (the SIR path bank),
 sim.order_design in the rollout (SIR: increasing measurement times; atmospheric source: sensor moves, bounded there,
-so design_bound null) and sim.design_box, the range designs must stay in
+so design_bound null; MINFLUX: the pattern re-centred on the previous one and resized, bounded there, so
+design_bound null is required, see sim.bounds_designs) and sim.design_box, the range designs must stay in
 (PK and SIR: (-1, 1), mapped to times), which the policy's design_bound (bound_type coord) must respect. The policy's Q
-may not exceed the flow's Q (longer histories than the flow was trained on).
+may not exceed the flow's Q (longer histories than the flow was trained on). A simulator without a gradient in the
+designs (sim.design_gradient false: MINFLUX with counts multinomial) is rejected.
 
 The policy shares the guidance model's (frozen) history encoder and only its head is trained; with own_encoder it has
 a separate, freshly initialised history encoder that is trained with the head. Settings:
@@ -56,7 +59,8 @@ detach_policy_input the policy's input carries no gradient to the earlier design
                       designs it proposes.
 detach_previous_design (optional, default true; with detach_policy_input) also detach the previous design that
                       order_design builds on (SIR: increasing times; atmospheric source, incremental motion:
-                      r_t = r_{t-1} + step_t). false keeps that chain differentiable, so a design is credited for how
+                      r_t = r_{t-1} + step_t; MINFLUX: the previous centre and size). false keeps that chain
+                      differentiable, so a design is credited for how
                       it shifts the later designs, and only the policy's input is cut (JADAI's cut exactly).
 tau_sampling        (divergence and J utilities) how the n_tau flow times are drawn: "shared" - n_tau independent
                       draws, each used for the whole batch; "stratified" - every rollout gets its own flow time in
@@ -95,6 +99,7 @@ from flow_bed.models import PosteriorSampler
 from flow_bed.models.policy import Policy
 from flow_bed.pipeline.builders import (
     ENCODER_KEYS,
+    MINFLUX_KEYS,
     OUTCOME_KEYS,
     build_encoder,
     build_flow,
@@ -174,11 +179,17 @@ def main(argv: list[str] | None = None) -> None:
     ):
         raise ConfigError(f"{simulator} designs must lie in (-{sim.design_box}, {sim.design_box}) per coordinate: "
                           f"set bound_type: coord and design_bound <= {sim.design_box}")
+    if not sim.design_gradient:
+        raise ConfigError(f"the flow's {simulator} simulator has no gradient in the designs, so no policy can be "
+                          "trained on it (minflux: train the flow with counts: gaussian)")
+    if sim.bounds_designs and args.design_bound is not None:
+        raise ConfigError(f"{simulator} bounds its designs in order_design: set design_bound: null")
     sim.prepare(dev)
     if args.utility == "spce" and not hasattr(sim, "log_likelihood"):
         raise ConfigError(f"utility spce needs a likelihood, which {type(sim).__name__} does not have")
     cfg["simulator"] = simulator
     cfg.update({k: getattr(sim, k) for k in OUTCOME_KEYS if hasattr(sim, k)})  # location finding: sigma, m
+    cfg.update({k: getattr(sim, k) for k in MINFLUX_KEYS if hasattr(sim, k)})  # minflux: pattern, counts
     if args.own_encoder:
         cfg["policy_encoder"] = {k: ck["config"][k] for k in ENCODER_KEYS if k in ck["config"]}
         cfg["policy_encoder"]["activation"] = args.activation

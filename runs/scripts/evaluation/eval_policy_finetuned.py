@@ -122,14 +122,20 @@ def new_flow(args: PolicyEvalConfig, dev):
     return cfg, sim, prior, build_guidance(cfg, sim, prior).to(dev)
 
 
-def check_simulator(path, pcfg: dict, flow_cfg: dict, sim) -> None:
-    """The policy was trained on the same simulator (and outcome model) as the posterior's."""
+def check_simulator(path, pcfg: dict, flow_cfg: dict, sim, note: bool = True) -> None:
+    """The policy was trained on the same simulator (and outcome model; MINFLUX: beam pattern) as the posterior's.
+    ``note``: print what differs but is allowed (MINFLUX: the counts model)."""
     name = flow_cfg.get("simulator", "location_finding")
     if pcfg.get("simulator", "location_finding") != name:
         raise ConfigError(f"{path}: policy simulator {pcfg.get('simulator')!r} differs from the flow's {name!r}")
     for k in OUTCOME_KEYS:
         if k in pcfg and hasattr(sim, k) and pcfg[k] != getattr(sim, k):
             raise ConfigError(f"{path}: policy {k} = {pcfg[k]} differs from the flow's {getattr(sim, k)}")
+    pattern, counts = getattr(sim, "pattern", None), getattr(sim, "counts", None)  # minflux
+    if "pattern" in pcfg and pcfg["pattern"] != pattern:  # a different experiment
+        raise ConfigError(f"{path}: policy pattern {pcfg['pattern']!r} differs from the flow's {pattern!r}")
+    if note and "counts" in pcfg and pcfg["counts"] != counts:  # e.g. scored on the exact counts
+        print(f"note: {path} was trained with counts {pcfg['counts']!r} and is scored with {counts!r}")
 
 
 def fixed_policy(path, flow_cfg: dict, sim, dev) -> tuple[Policy, dict]:
@@ -137,7 +143,7 @@ def fixed_policy(path, flow_cfg: dict, sim, dev) -> tuple[Policy, dict]:
     encoder of the flow it was trained with."""
     pk = load(path, dev)
     pcfg = pk["config"]
-    check_simulator(path, pcfg, flow_cfg, sim)
+    check_simulator(path, pcfg, flow_cfg, sim, note=False)  # main has checked every policy, with the notes
     if "encoder" in pk:
         encoder = build_encoder(pcfg["policy_encoder"], sim)
         encoder.load_state_dict(pk["encoder"])
@@ -168,6 +174,8 @@ def main(argv: list[str] | None = None) -> None:
         raise ConfigError(f"spce and snmc need a likelihood, which {type(sim).__name__} does not have")
     if "true_eig" in free_metrics and not hasattr(sim, "analytic_eig"):
         raise ConfigError(f"true_eig needs an analytic EIG, which {type(sim).__name__} does not have")
+    for path in args.policies:  # before the pre-training: every policy was trained on the flow's simulator
+        check_simulator(path, load(path, "cpu")["config"], flow_cfg, sim)
     if args.Q > flow_cfg["Q"]:
         print(f"note: Q = {args.Q} exceeds the flow's Q = {flow_cfg['Q']} (longest history it was trained on)")
 

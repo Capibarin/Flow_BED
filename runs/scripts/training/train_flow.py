@@ -13,7 +13,8 @@ observations in the history encoder with their mean and std in histories of Q ra
 The script is the same for every simulator; what differs comes from the simulator (flow_bed.simulators.base):
 sim.prepare(device) does its one-off set-up (PDE operators, the SIR path bank) and sim.training_joint(n, q, device)
 gives the training histories (independent random designs; for the inverse PDE, prefixes of random sensor
-trajectories). A field representation (the PDE autoencoder) is trained first only if latent_dim is set.
+trajectories; for MINFLUX, partly histories whose designs follow the earlier observations, as a tracking policy's
+do). A field representation (the PDE autoencoder) is trained first only if latent_dim is set.
 init_prior skips the prior's training and uses the (frozen) prior of a checkpoint of this script instead (or of any
 checkpoint with "config" and "prior", e.g. a prior-only one); its architecture comes from that checkpoint, and the
 random seed is reset before the guidance is built, so the guidance does not depend on how the prior was obtained.

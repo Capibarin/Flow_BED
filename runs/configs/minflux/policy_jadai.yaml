@@ -1,0 +1,43 @@
+# JADAI-style policy for iterative MINFLUX localisation: as policy_jbound.yaml, but trained on the unweighted
+# flow-matching loss ||r - w||^2 (no_weighting: true, -J without omega_tau = tau / c_tau). Evaluation and
+# best-checkpoint selection stay weighted.
+#   python runs/scripts/training/train_policy.py --config runs/configs/minflux/policy_jadai.yaml
+flow_ckpt: checkpoints/minflux_flow_attn.pt
+out: checkpoints/minflux_policy_jadai.pt
+log_csv: checkpoints/logs/minflux_policy_jadai.csv
+utility: j_bound
+spce_L: null                 # spce utility only: contrastive samples per rollout
+divergence: hutchinson
+prior_field: gaussian        # theta ~ N(0, I), so the analytic prior field gives a certified bound
+no_weighting: true           # the unweighted flow-matching loss; false: policy_jbound.yaml
+detach_policy_input: false
+own_encoder: true
+policy_enc_hidden_dims: null
+n_tau: 10
+tau_sampling: shared     # shared: each flow time on the whole batch; stratified: per rollout, one per slice of [0, tau_max)
+tau_max: 1.0
+tau_anneal_frac: 0.0
+tau_coarse: null
+tau_mix: [0.1, 0.8]
+Q: 4                         # K = 4 rounds
+q_min: 2
+epochs: 100
+steps_per_epoch: 1000
+batch: 1024
+lr: 0.0003
+policy_hidden_dims: [128, 128, 128, 128]
+activation: silu
+design_bound: null           # the simulator bounds centre and size (order_design)
+bound_type: radial           # unused without design_bound
+solver: dopri5
+tol: 0.001
+n_steps: 20
+ckpt_every: 10
+eval_every: 5
+eval_batch: 4096
+eval_metrics: [j_bound]      # no spce / snmc: no likelihood
+eval_n_tau: 20
+eval_spce_L: null
+eval_csv: checkpoints/logs/minflux_policy_jadai_eval.csv
+seed: 42
+device: cuda

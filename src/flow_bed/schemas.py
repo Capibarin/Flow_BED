@@ -111,6 +111,15 @@ class AtmosphericSourceFlowConfig(FlowConfig):
     motion: Literal["free", "incremental"]  # free: sensor placed anywhere each step; incremental: |step| <= 0.15
 
 
+class MinfluxFlowConfig(FlowConfig):
+    """train_flow.py on iterative MINFLUX localisation (flow_bed.simulators.minflux; Q <= 4 rounds)."""
+
+    simulator: Literal["minflux"]
+    Q: int = Field(ge=1, le=4)  # an episode has four rounds
+    pattern: Literal["ring", "paper"]  # doughnut rounds: four ring positions, or the paper's centre + three
+    counts: Literal["gaussian", "multinomial"]  # gaussian: relaxed (needed to train a policy); multinomial: exact
+
+
 class LinearGaussianFlowConfig(FlowConfig):
     """train_flow.py on the linear-Gaussian toy (flow_bed.simulators.linear_gaussian; analytic posterior and EIG)."""
 
@@ -126,6 +135,7 @@ FlowSettings = Annotated[
     | PharmacokineticFlowConfig
     | SIRFlowConfig
     | AtmosphericSourceFlowConfig
+    | MinfluxFlowConfig
     | LinearGaussianFlowConfig,
     Field(discriminator="simulator"),
 ]
@@ -152,7 +162,7 @@ class PolicyConfig(ScriptConfig):
     detach_policy_input: bool  # no gradient through the policy's input to earlier designs (with own_encoder: the
     # encoder reads detached data and is still trained)
     detach_previous_design: bool = True  # with detach_policy_input: also detach the previous design order_design
-    # builds on (SIR, atmospheric incremental motion); false keeps that chain and cuts only the policy's input
+    # builds on (SIR, atmospheric incremental motion, MINFLUX); false keeps that chain and cuts only the policy's input
     # (JADAI); optional
     own_encoder: bool  # the policy has its own history encoder instead of the flow's
     policy_enc_hidden_dims: list[int] | None  # own_encoder only; null = as the flow's encoder

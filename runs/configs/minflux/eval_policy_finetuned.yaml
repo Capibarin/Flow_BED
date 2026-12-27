@@ -1,0 +1,33 @@
+# The two MINFLUX policies (weighted J-bound and unweighted, K = 4 rounds) scored by the J-bound of a posterior
+# fine-tuned on each policy's own rollouts, starting from runs/configs/minflux/flow_attn.yaml. No likelihood, so no
+# spce / snmc. Settings as runs/configs/pk/eval_policy_finetuned.yaml; not tuned for this task.
+#   python runs/scripts/evaluation/eval_policy_finetuned.py --config runs/configs/minflux/eval_policy_finetuned.yaml
+policies:
+- checkpoints/minflux_policy_jbound_best.pt
+- checkpoints/minflux_policy_jadai_best.pt
+init_flow: checkpoints/minflux_flow_attn.pt   # pre-trained posterior; null = new flow from flow_config
+flow_config: null                      # train_flow.py YAML of a new flow (simulator, architecture)
+prior_steps: null                      # new flow only: training steps of its prior
+Q: 4
+# 1) pre-training on random histories (shared by all policies); 0 = skip
+pretrain_steps: 0
+pretrain_q_min: 1
+pretrain_lr: 1.0e-3
+# 2) fine-tuning on each policy's rollouts
+finetune_steps: 20000
+finetune_lr: 1.0e-4
+random_fraction: 0.0                   # share of each batch with the simulator's training histories instead
+batch: 256
+log_every: 1000
+eval_every: 5000                       # null = only before and after fine-tuning
+# 3) evaluation
+eval_metrics: [j_bound]                # no spce / snmc: no likelihood
+prior_field: gaussian                  # theta ~ N(0, I), so the analytic prior field gives a certified bound
+eval_batch: 2048
+eval_repeats: 5
+eval_n_tau: 20
+eval_spce_L: null
+out_dir: outputs/minflux_eval_policy_finetuned
+save_flows: true
+device: cuda
+seed: 0

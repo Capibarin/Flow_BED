@@ -6,7 +6,8 @@ A simulator has ``dim``, ``eps_dim``, ``y_dim``, ``sample_prior(n, device)``, ``
 - ``prepare(device)``: one-off set-up before sampling on ``device`` (PDE operators, the SIR path bank); a no-op here.
 - ``sample_joint(n, n_obs, device)``: theta from the prior, ``n_obs`` random designs and their outcomes.
 - ``training_joint(n, n_obs, device)``: the histories the flow is trained on; ``sample_joint`` unless the simulator
-  has its own random-design scheme (the inverse PDE takes prefixes of whole random sensor trajectories).
+  has its own random-design scheme (the inverse PDE takes prefixes of whole random sensor trajectories; MINFLUX
+  mixes in histories that track the emitter).
 """
 
 from __future__ import annotations
@@ -21,6 +22,11 @@ class Simulator:
     y_dim: int
     # Designs must lie in (-design_box, design_box)^eps_dim (e.g. PK and SIR map (-1, 1) to times); None = unbounded.
     design_box: float | None = None
+    # False: simulate has no gradient in the designs, so no policy can be trained through it (MINFLUX, exact counts).
+    design_gradient: bool = True
+    # True: train_policy.py refuses a design_bound, because order_design keeps the designs in range for any raw policy
+    # output and a bounded policy could not reach all of them (MINFLUX). Simulators without the flag are not checked.
+    bounds_designs: bool = False
 
     def prepare(self, device=None) -> None:
         """Set up whatever sampling on ``device`` needs; nothing by default."""

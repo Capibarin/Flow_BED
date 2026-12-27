@@ -52,6 +52,7 @@ from flow_bed.models.posterior_sampler import (
 )
 from flow_bed.simulators.atmospheric_source import AtmosphericSource
 from flow_bed.simulators.location_finding import LocationFinding
+from flow_bed.simulators.minflux import Minflux
 from flow_bed.simulators.pharmacokinetic import Pharmacokinetic
 from flow_bed.simulators.sir import SIR
 
@@ -61,7 +62,7 @@ Encoder = HistoryEncoder | SelfAttentionHistoryEncoder
 def rollout(
     policy: Policy,
     flow_encoder: Encoder,
-    sim: LocationFinding | Pharmacokinetic | SIR | AtmosphericSource,
+    sim: LocationFinding | Pharmacokinetic | SIR | AtmosphericSource | Minflux,
     theta: Tensor,
     q: int,
     *,
@@ -79,11 +80,12 @@ def rollout(
     input carries no gradient to the earlier designs, so the loss reaches a design not through the policy's later
     decisions (no nested backpropagation through time, as in JADAI): the flow's history the policy reads is detached, or the
     policy's own encoder reads detached designs and observations (its weights are still trained, through the designs
-    it proposes). Simulators with ``order_design`` (SIR, atmospheric source) build each design on the previous one
-    (increasing times, incremental moves); under ``detach_policy_input`` the previous design is detached too, unless
-    ``detach_previous_design`` is False: then that chain stays differentiable (a design is credited for how it
-    shifts the later designs) and only the policy's input is cut, as in JADAI. ``prefixes``: return the history of
-    every prefix h_{1:t}, t = 1..q, stacked (q, B, out_dim), instead of the final one (``policy_term: sum``).
+    it proposes). Simulators with ``order_design`` (SIR, atmospheric source, MINFLUX) build each design on the previous
+    one (increasing times, incremental moves, re-centred patterns); under ``detach_policy_input`` the previous design
+    is detached too, unless ``detach_previous_design`` is False: then that chain stays differentiable (a design is
+    credited for how it shifts the later designs) and only the policy's input is cut, as in JADAI. ``prefixes``:
+    return the history of every prefix h_{1:t}, t = 1..q, stacked (q, B, out_dim), instead of the final one
+    (``policy_term: sum``).
     ``greedy`` (needs ``detach_policy_input`` and ``detach_previous_design``): each observation's token is detached
     once the history of its own step is formed, so h_{1:t} reaches design t alone (its one-step information gain),
     not the earlier designs. ``return_data``: also return the designs (B, q, dx) and observations (B, q, dy).

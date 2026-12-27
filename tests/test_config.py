@@ -114,6 +114,10 @@ def test_flow_settings_model_follows_the_simulator():
         ("atmos/flow_attn_incremental.yaml", FlowSettings),
         ("atmos/policy_div_free.yaml", PolicyConfig),
         ("atmos/policy_div_incremental.yaml", PolicyConfig),
+        ("minflux/flow_attn.yaml", FlowSettings),
+        ("minflux/policy_jbound.yaml", PolicyConfig),
+        ("minflux/policy_jadai.yaml", PolicyConfig),
+        ("minflux/eval_policy_finetuned.yaml", PolicyEvalConfig),
     ],
 )
 def test_repository_configs_match_their_settings(config, schema):
