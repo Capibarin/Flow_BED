@@ -113,7 +113,8 @@ def build_design_net(cfg: dict, design_dim: int, y_dim: int) -> DesignNetwork:
     encoder = SetEncoder(
         Mlp(design_dim + y_dim, [64, h], e), attention, Mlp(e, [h // 2, e], design_dim)
     )
-    return DesignNetwork(encoder, design_dim)
+    # .get: checkpoints from before the setting existed used iDAD's 2
+    return DesignNetwork(encoder, design_dim, cfg.get("first_design", 2.0))
 
 
 def build_critic(cfg: dict, design_dim: int, y_dim: int, latent_dim: int) -> SeparableCritic:

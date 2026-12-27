@@ -16,7 +16,12 @@ biases the comparison of policies. Here each policy stays fixed and the posterio
 
 The policy's designs never depend on the fine-tuned flow: a policy with its own encoder (own_encoder) keeps it; one
 that shares its flow's encoder gets a frozen copy of the encoder of the flow it was trained with (its config's
-flow_ckpt), while the fine-tuned posterior has its own. The validation seeds are the same for every policy and stage
+flow_ckpt), while the fine-tuned posterior has its own. A checkpoint of baselines/rlboed/train_scee.py (RL-sCEE) is
+also accepted: its policy runs deterministically (the mean action) on its own history of design rows and outcomes,
+exactly as in that script, for the policy's own number of experiments T (= Q). So is one of baselines/idad/train.py
+(iDAD) whose design network reads the simulator's designs (net_input: design), as in that script. A non-adaptive
+policy of train_policy_joint.py (policy_type: static) runs its fixed designs; the entry "random" in policies is
+random designs, distributed as the simulator's own random histories (flow_bed.models.policy.RandomPolicy). The validation seeds are the same for every policy and stage
 (common theta and noise). Location-finding-type simulators only (not the inverse PDE).
 
 Writes <out_dir>/eval.csv (policy x stage x metric) and <out_dir>/results.json (final estimates per policy); with
@@ -36,11 +41,12 @@ import math
 import time
 
 import torch
+from torch import Tensor, nn
 
 from flow_bed.config import ConfigError, load_config, parse_config
 from flow_bed.models import PriorFlowModel
 from flow_bed.models.flow_matching import LEGACY_ACTIVATION
-from flow_bed.models.policy import Policy
+from flow_bed.models.policy import Policy, RandomPolicy, StaticPolicy
 from flow_bed.pipeline.builders import (
     GUIDANCE_LOSS,
     OUTCOME_KEYS,
@@ -138,10 +144,118 @@ def check_simulator(path, pcfg: dict, flow_cfg: dict, sim, note: bool = True) ->
         print(f"note: {path} was trained with counts {pcfg['counts']!r} and is scored with {counts!r}")
 
 
-def fixed_policy(path, flow_cfg: dict, sim, dev) -> tuple[Policy, dict]:
+class SCEEHistory(nn.Module):
+    """The history an RL-sCEE policy reads, as a flow_bed encoder for ``rollout``: a token is the row (design,
+    outcome) of one experiment, and the pooled history is the rows so far, zero-padded to T, with their number."""
+
+    def __init__(self, sim, T: int):
+        super().__init__()
+        self.T = T
+        self.embed_dim = sim.eps_dim + sim.y_dim
+
+    def tokens(self, y: Tensor, eps: Tensor) -> Tensor:
+        return torch.cat([eps, y], -1)
+
+    def pool(self, tokens: Tensor) -> tuple[Tensor, int]:
+        n = tokens.shape[1]
+        return torch.cat([tokens, tokens.new_zeros(len(tokens), self.T - n, self.embed_dim)], 1), n
+
+
+class SCEEPolicy(nn.Module):
+    """A deterministic RL-sCEE policy with flow_bed's ``Policy`` interface (``encoder``, ``design``): the action
+    a = tanh(mean) becomes the raw design action_center + action_scale a, which ``rollout`` passes to the simulator's
+    order_design, as baselines/rlboed/train_scee.py does."""
+
+    def __init__(self, cfg: dict, net: nn.Module, sim):
+        super().__init__()
+        self.net = net
+        self.encoder = SCEEHistory(sim, cfg["T"])
+        self.center, self.scale = cfg["action_center"], cfg["action_scale"]
+
+    def design(self, history: tuple[Tensor, int]) -> Tensor:
+        hist, n = history
+        a, _ = self.net(hist, torch.full((len(hist),), n, device=hist.device), deterministic=True)
+        return self.center + self.scale * a
+
+
+def scee_policy(path, pk: dict, flow_cfg: dict, sim, dev, Q: int) -> tuple[SCEEPolicy, dict]:
+    pcfg = pk["config"]
+    check_baseline_simulator(path, pcfg, flow_cfg)
+    if pcfg["T"] != Q:
+        raise ConfigError(f"{path}: the RL-sCEE policy runs T = {pcfg['T']} experiments, not Q = {Q}")
+    # imported here: flow_bed policies need no baselines package (on the path when run as a module from the root)
+    from baselines.rlboed.train_scee import build as build_scee
+
+    net = build_scee(pcfg, sim, dev)[0]
+    net.load_state_dict(pk["policy"])
+    return SCEEPolicy(pcfg, net, sim).to(dev).eval().requires_grad_(False), {**pcfg, "Q": pcfg["T"]}
+
+
+class IDADHistory(SCEEHistory):
+    """The history an iDAD design network reads, as a flow_bed encoder: the (design, outcome) rows so far."""
+
+    def pool(self, tokens: Tensor) -> Tensor:
+        return tokens
+
+
+class IDADPolicy(nn.Module):
+    """An iDAD design network with flow_bed's ``Policy`` interface: the next design is to_design(u) of its output u
+    on the history so far, which ``rollout`` passes to the simulator's order_design, as baselines/idad/rollout.py."""
+
+    def __init__(self, net: nn.Module, sim):
+        super().__init__()
+        self.net = net
+        self.sim = sim
+        self.encoder = IDADHistory(sim, 0)
+
+    def design(self, history: Tensor) -> Tensor:
+        from baselines.idad.rollout import to_design
+
+        de = self.sim.eps_dim
+        return to_design(self.sim, self.net(history[..., :de], history[..., de:]))
+
+
+def check_baseline_simulator(path, pcfg: dict, flow_cfg: dict) -> None:
+    if pcfg["simulator"] != flow_cfg.get("simulator", "location_finding"):
+        raise ConfigError(f"{path}: policy simulator {pcfg['simulator']!r} differs from the flow's")
+    for k, v in pcfg["sim_settings"].items():
+        if k in flow_cfg and flow_cfg[k] != v:
+            raise ConfigError(f"{path}: policy {k} = {v!r} differs from the flow's {flow_cfg[k]!r}")
+
+
+def idad_policy(path, pk: dict, flow_cfg: dict, sim, dev, Q: int) -> tuple[IDADPolicy, dict]:
+    pcfg = pk["config"]
+    check_baseline_simulator(path, pcfg, flow_cfg)
+    if pcfg.get("net_input", "u") != "design":
+        raise ConfigError(f"{path}: the iDAD design network reads its raw outputs u (net_input), not the designs")
+    if pcfg["T"] != Q:
+        raise ConfigError(f"{path}: the iDAD policy runs T = {pcfg['T']} experiments, not Q = {Q}")
+    from baselines.idad.networks import build_design_net
+
+    net = build_design_net(pcfg, sim.eps_dim, sim.y_dim)
+    net.load_state_dict(pk["design"])
+    return IDADPolicy(net, sim).to(dev).eval().requires_grad_(False), {**pcfg, "Q": pcfg["T"]}
+
+
+def fixed_policy(path, flow_cfg: dict, sim, dev, Q: int) -> tuple[Policy | SCEEPolicy | IDADPolicy, dict]:
     """The frozen policy of ``path`` on an encoder that the fine-tuning does not touch: its own, or a copy of the
-    encoder of the flow it was trained with."""
+    encoder of the flow it was trained with (an RL-sCEE policy: its own history, ``scee_policy``)."""
+    if str(path) == "random":
+        return RandomPolicy(sim).to(dev).eval(), {"policy_type": "random", "Q": Q}
     pk = load(path, dev)
+    if "designs" in pk:  # non-adaptive (train_policy_joint.py, policy_type: static)
+        pcfg = pk["config"]
+        if pcfg["simulator"] != flow_cfg.get("simulator", "location_finding") or pcfg["motion"] != flow_cfg.get(
+            "motion"
+        ):
+            raise ConfigError(f"{path}: the static designs were trained on another simulator than the flow's")
+        if len(pk["designs"]) != Q:
+            raise ConfigError(f"{path}: {len(pk['designs'])} static designs, not Q = {Q}")
+        return StaticPolicy(pk["designs"]).to(dev).eval().requires_grad_(False), pcfg
+    if "posterior" in pk and "qf" in pk:
+        return scee_policy(path, pk, flow_cfg, sim, dev, Q)
+    if "design" in pk and "critic" in pk:
+        return idad_policy(path, pk, flow_cfg, sim, dev, Q)
     pcfg = pk["config"]
     check_simulator(path, pcfg, flow_cfg, sim, note=False)  # main has checked every policy, with the notes
     if "encoder" in pk:
@@ -175,7 +289,12 @@ def main(argv: list[str] | None = None) -> None:
     if "true_eig" in free_metrics and not hasattr(sim, "analytic_eig"):
         raise ConfigError(f"true_eig needs an analytic EIG, which {type(sim).__name__} does not have")
     for path in args.policies:  # before the pre-training: every policy was trained on the flow's simulator
-        check_simulator(path, load(path, "cpu")["config"], flow_cfg, sim)
+        if str(path) == "random":
+            continue
+        pk = load(path, "cpu")
+        # flow_bed policies only: static designs and the baselines are checked in fixed_policy
+        if not ("designs" in pk or {"posterior", "qf"} <= pk.keys() or {"design", "critic"} <= pk.keys()):
+            check_simulator(path, pk["config"], flow_cfg, sim)
     if args.Q > flow_cfg["Q"]:
         print(f"note: Q = {args.Q} exceeds the flow's Q = {flow_cfg['Q']} (longest history it was trained on)")
 
@@ -227,7 +346,7 @@ def main(argv: list[str] | None = None) -> None:
     n_random = round(args.batch * args.random_fraction)
     for i, path in enumerate(args.policies):
         name = f"{i}_{path.stem}"
-        policy, pcfg = fixed_policy(path, flow_cfg, sim, dev)
+        policy, pcfg = fixed_policy(path, flow_cfg, sim, dev, args.Q)
         model = copy.deepcopy(guidance)  # the shared (pre-trained) posterior itself is never changed
         torch.manual_seed(args.seed + 1)  # the same fine-tuning random stream for every policy
         record(name, "start", 0, evaluate(policy, model, flow_metrics))

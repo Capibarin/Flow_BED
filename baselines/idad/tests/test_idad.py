@@ -110,3 +110,37 @@ def test_train_and_evaluate_end_to_end(tmp_path, estimator):
     (tmp_path / "ev.yaml").write_text(yaml.safe_dump(ev))
     evaluate_script.main(["--config", str(tmp_path / "ev.yaml")])
     assert (tmp_path / "ev.json").exists()
+
+
+@pytest.mark.parametrize("motion", ["free", "incremental"])
+def test_atmospheric_source_trains_on_the_simulators_designs(tmp_path, motion):
+    # no likelihood: the networks read the design rows (position, time), and the evaluation is the critic's bound
+    cfg = yaml.safe_load((CONFIGS / f"atmos_{motion}_infonce.yaml").read_text())
+    cfg.update(
+        NET,
+        T=8,
+        out=str(tmp_path / "m.pt"),
+        log_csv=None,
+        eval_csv=str(tmp_path / "e.csv"),
+        num_steps=20,
+        batch=16,
+        anneal_every=10,
+        critic_warmup_frac=0.25,
+        eval_every=10,
+        eval_batch=32,
+        ckpt_every=20,
+        device="cpu",
+    )
+    (tmp_path / "c.yaml").write_text(yaml.safe_dump(cfg))
+    train_script.main(["--config", str(tmp_path / "c.yaml")])
+    ck = torch.load(tmp_path / "m.pt")
+    assert set(ck["eval"]) == {"critic_bound"} and math.isfinite(ck["eval"]["critic_bound"])
+    sim = train_script.make_sim(ck["config"], torch.device("cpu"))
+    design_net, critic = train_script.build(ck["config"], sim, torch.device("cpu"))
+    design_net.load_state_dict(ck["design"])
+    theta = sim.sample_prior(8)
+    _, eps, y = rollout(sim, design_net, theta, 8, net_input="design")
+    assert torch.allclose(eps[0, :, 2], torch.arange(1, 9) / 8)  # the time of each reading
+    infonce(critic(theta, eps, y)).backward()
+    assert design_net.first_design.grad[:2].abs().sum() > 0  # through the simulator
+    assert all(p.grad is not None for p in design_net.encoder.parameters())

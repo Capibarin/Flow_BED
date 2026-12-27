@@ -11,6 +11,8 @@ T: 5
 mi_estimator: infonce
 spce_L: null
 design_arch: sum
+net_input: u
+first_design: 2.0
 hidden_dim: 512
 encoding_dim: 32
 attn_layers: 2

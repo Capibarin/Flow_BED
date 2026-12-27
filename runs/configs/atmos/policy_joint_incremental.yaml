@@ -1,0 +1,31 @@
+# Atmospheric source inversion (motion: incremental): the J-bound policy of seed 0 and the flow's guidance trained
+# together on the policy's own rollouts (runs/scripts/training/train_policy_joint.py), from the flow and the policy
+# trained on it while it was frozen. J-bound settings as that policy's (Gaussian prior field, n_tau 10, batch 1024,
+# K = 8 readings); both learning rates start low (one-cycle, max 1e-4), since both networks are already trained.
+#   python runs/scripts/training/train_policy_joint.py --config runs/configs/atmos/policy_joint_incremental.yaml
+flow_ckpt: checkpoints/atmos_incremental_flow_attn.pt
+policy_type: adaptive
+init_policy: checkpoints/atmos_incremental/policy_jbound_s0.pt
+static_init_std: null
+out: checkpoints/atmos_incremental/joint/jbound_s0   # <out>_flow.pt and <out>_policy.pt
+log_csv: checkpoints/atmos_incremental/joint/logs/jbound_s0.csv
+prior_field: gaussian
+n_tau: 10
+no_weighting: false
+policy_term: final
+Q: 8
+random_mix: 1.0
+epochs: 50
+steps_per_epoch: 1000
+batch: 1024
+lr_policy: 1.0e-4
+lr_guidance: 1.0e-4
+ckpt_every: 5
+eval_every: 5
+eval_batch: 4096
+eval_metrics: [j_bound, eig_div, eig_j]
+eval_n_tau: 20
+divergence: hutchinson
+eval_csv: checkpoints/atmos_incremental/joint/logs/jbound_s0_eval.csv
+seed: 0
+device: cuda

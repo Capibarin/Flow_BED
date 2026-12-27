@@ -1,0 +1,32 @@
+# Atmospheric source inversion (motion: incremental): the best non-adaptive policy, a fixed sequence of K = 8 sensor
+# moves shared by every rollout, trained with the flow's guidance on its own rollouts
+# (runs/scripts/training/train_policy_joint.py, policy_type: static), as the adaptive J-bound policies in
+# policy_joint_incremental.yaml: the same flow, J-bound, batch and schedule, but from scratch (small random moves)
+# and with a higher policy learning rate.
+#   python runs/scripts/training/train_policy_joint.py --config runs/configs/atmos/policy_static_incremental.yaml
+flow_ckpt: checkpoints/atmos_incremental_flow_attn.pt
+policy_type: static
+init_policy: null
+static_init_std: 0.05   # raw moves around 0: small steps from the start
+out: checkpoints/atmos_incremental/joint/static_s0   # <out>_flow.pt and <out>_policy.pt
+log_csv: checkpoints/atmos_incremental/joint/logs/jbound_s0.csv
+prior_field: gaussian
+n_tau: 10
+no_weighting: false
+policy_term: final
+Q: 8
+random_mix: 1.0
+epochs: 50
+steps_per_epoch: 1000
+batch: 1024
+lr_policy: 1.0e-3      # 8 raw moves trained from scratch
+lr_guidance: 1.0e-4
+ckpt_every: 5
+eval_every: 5
+eval_batch: 4096
+eval_metrics: [j_bound, eig_div, eig_j]
+eval_n_tau: 20
+divergence: hutchinson
+eval_csv: checkpoints/atmos_incremental/joint/logs/jbound_s0_eval.csv
+seed: 0
+device: cuda

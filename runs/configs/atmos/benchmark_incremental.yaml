@@ -1,0 +1,40 @@
+# Atmospheric source benchmark, motion: incremental (runs/scripts/evaluation/benchmark_atmos.py): the J-bound policies
+# (seeds 0..4; the final network and the one selected on the validation J-bound), the iDAD and RL-sCEE baselines (seeds
+# 42..46 each, final networks) and random sensor trajectories on the same 8 x 4096 rollouts of K = 8 readings. Every
+# policy is scored by every learned bound: the J-bound of the frozen flow checkpoints/atmos_incremental_flow_attn.pt
+# (learned prior, and the analytic Gaussian prior field the policies were trained with) with its plug-in estimates,
+# the sCEE of each RL-sCEE posterior and the InfoNCE bound of each iDAD critic (batch 4096, as iDAD's own evaluation).
+#   .venv/bin/python -m runs.scripts.evaluation.benchmark_atmos --config runs/configs/atmos/benchmark_incremental.yaml
+flow_ckpt: checkpoints/atmos_incremental_flow_attn.pt
+T: 8
+prior_fields: [learned, gaussian]
+flow_metrics: [eig_j, eig_div]
+n_tau: 20
+divergence: hutchinson
+evaluators:
+  scee: [checkpoints/atmos/rlscee/incremental_scee_s42.pt, checkpoints/atmos/rlscee/incremental_scee_s43.pt, checkpoints/atmos/rlscee/incremental_scee_s44.pt, checkpoints/atmos/rlscee/incremental_scee_s45.pt, checkpoints/atmos/rlscee/incremental_scee_s46.pt]
+  infonce: [checkpoints/atmos/idad/incremental_infonce_s42.pt, checkpoints/atmos/idad/incremental_infonce_s43.pt, checkpoints/atmos/idad/incremental_infonce_s44.pt, checkpoints/atmos/idad/incremental_infonce_s45.pt, checkpoints/atmos/idad/incremental_infonce_s46.pt]
+chunks: 8
+batch: 4096
+methods:
+  random:
+    kind: random
+    ckpts: []
+  jbound:
+    kind: fb
+    ckpts: [checkpoints/atmos_incremental/policy_jbound_s0.pt, checkpoints/atmos_incremental/policy_jbound_s1.pt, checkpoints/atmos_incremental/policy_jbound_s2.pt, checkpoints/atmos_incremental/policy_jbound_s3.pt, checkpoints/atmos_incremental/policy_jbound_s4.pt]
+  jbound_best:
+    kind: fb
+    ckpts: [checkpoints/atmos_incremental/policy_jbound_s0_best.pt, checkpoints/atmos_incremental/policy_jbound_s1_best.pt, checkpoints/atmos_incremental/policy_jbound_s2_best.pt, checkpoints/atmos_incremental/policy_jbound_s3_best.pt, checkpoints/atmos_incremental/policy_jbound_s4_best.pt]
+  idad_infonce:
+    kind: idad
+    ckpts: [checkpoints/atmos/idad/incremental_infonce_s42.pt, checkpoints/atmos/idad/incremental_infonce_s43.pt, checkpoints/atmos/idad/incremental_infonce_s44.pt, checkpoints/atmos/idad/incremental_infonce_s45.pt, checkpoints/atmos/idad/incremental_infonce_s46.pt]
+  rlscee:
+    kind: rlscee
+    ckpts: [checkpoints/atmos/rlscee/incremental_scee_s42.pt, checkpoints/atmos/rlscee/incremental_scee_s43.pt, checkpoints/atmos/rlscee/incremental_scee_s44.pt, checkpoints/atmos/rlscee/incremental_scee_s45.pt, checkpoints/atmos/rlscee/incremental_scee_s46.pt]
+  rlscee_det:
+    kind: rlscee_det
+    ckpts: [checkpoints/atmos/rlscee/incremental_scee_s42.pt, checkpoints/atmos/rlscee/incremental_scee_s43.pt, checkpoints/atmos/rlscee/incremental_scee_s44.pt, checkpoints/atmos/rlscee/incremental_scee_s45.pt, checkpoints/atmos/rlscee/incremental_scee_s46.pt]
+out_txt: checkpoints/atmos/benchmark_incremental.txt
+out_json: checkpoints/atmos/benchmark_incremental.json
+device: cuda

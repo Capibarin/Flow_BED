@@ -1,0 +1,41 @@
+# iDAD on atmospheric source inversion (flow_bed.simulators.atmospheric_source), motion: free, InfoNCE bound, the
+# whole episode of K = 8 readings. The simulator has no likelihood (the wind is integrated out), so this is the
+# implicit setting iDAD is made for: no sPCE / sNMC, the evaluations log only the critic's InfoNCE bound on fixed
+# rollouts (at most log batch = 6.93). Schedule and widths as pk_infonce.yaml. Other than for PK:
+# - net_input: design. The networks read the simulator's design rows (sensor position, time k / K), not the design
+#   network's raw output u (u has no time, and its unused third coordinate is noise).
+# - design_arch: attention, as iDAD's location finding.
+# - first_design 0.5: the first sensor position starts at the centre of the source prior (iDAD's 2 puts it at
+#   (1.4, 1.4), where the reading has no gradient).
+# - random_design_range 2.0: warm-up positions 0.5 + tanh(u - 0.5), u ~ U(-2, 2), cover the box (-0.5, 1.5)^2 (5 would put
+#   nearly all of them on its edge).
+#   python -m baselines.idad.train --config baselines/idad/configs/atmos_free_infonce.yaml
+simulator: atmospheric_source
+sim_settings: {motion: free}
+out: checkpoints/atmos/idad/free_infonce.pt
+log_csv: checkpoints/atmos/idad/logs/free_infonce.csv
+eval_csv: checkpoints/atmos/idad/logs/free_infonce_eval.csv
+T: 8
+mi_estimator: infonce
+spce_L: null
+design_arch: attention
+net_input: design
+first_design: 0.5
+hidden_dim: 512
+encoding_dim: 32
+attn_layers: 2
+attn_heads: 8
+num_steps: 100000
+batch: 1024
+lr: 1.0e-4
+gamma: 0.8
+patience: 5
+anneal_every: 400
+critic_warmup_frac: 0.05
+random_design_range: 2.0
+eval_every: 5000
+eval_batch: 4096
+eval_L: 5000                 # unused: no likelihood
+ckpt_every: 10000
+seed: 42
+device: cuda

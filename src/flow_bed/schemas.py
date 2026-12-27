@@ -287,3 +287,42 @@ class ToyConfig(ScriptConfig):
     activation: Activation  # activation of all MLPs
     device: str
     seed: int
+
+
+class PolicyJointConfig(ScriptConfig):
+    """runs/scripts/training/train_policy_joint.py: a J-bound policy and the flow's guidance trained together."""
+
+    flow_ckpt: Path  # trained flow (prior + guidance); its guidance is trained further, the prior stays frozen
+    # adaptive: the policy of init_policy (train_policy.py on that flow, own_encoder), trained further; static: a
+    # non-adaptive policy (StaticPolicy: one learned raw design per experiment, the same for every rollout), new
+    policy_type: Literal["adaptive", "static"]
+    init_policy: Path | None  # adaptive only; null for static
+    static_init_std: float | None  # static only: std of the initial raw designs (normal around 0); null for adaptive
+    out: str  # prefix of <out>_flow.pt and <out>_policy.pt
+    log_csv: Path | None  # one row per step; or null
+    prior_field: Literal["learned", "gaussian"]  # J-bound: learned | gaussian
+    n_tau: int  # flow times of the policy's J-bound per step (each shared by the batch)
+    no_weighting: bool  # policy: the unweighted FM loss ||r - w||^2 instead of -J (no omega_tau; JADAI-style; no
+    # bound). Evaluation stays weighted
+    # final: the policy's loss scores h_{1:Q}; sum_fixed: the sum over every prefix h_{1:t}, t = 1..Q (as
+    # train_policy.py; JADAI's fixed-length objective). Evaluation stays on h_{1:Q}
+    policy_term: Literal["final", "sum_fixed"]
+    Q: int  # readings per rollout
+    # the guidance's loss on the policy's histories (every prefix, designs detached) is averaged with random_mix x its
+    # loss on random designs of a random length; 0 = the policy's histories only
+    random_mix: float
+    epochs: int
+    steps_per_epoch: int
+    batch: int
+    lr_policy: float  # one-cycle maximum
+    lr_guidance: float
+    ckpt_every: int
+    # periodic evaluation on fixed validation rollouts with the current guidance (flow_bed.pipeline.policy_eval)
+    eval_every: int | None  # epochs; null = never
+    eval_batch: int
+    eval_metrics: list[str]  # of j_bound, eig_j, eig_div
+    eval_n_tau: int
+    divergence: Literal["exact", "hutchinson"]  # eig_div
+    eval_csv: Path | None
+    seed: int
+    device: str

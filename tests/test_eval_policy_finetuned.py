@@ -111,3 +111,66 @@ def test_invalid_settings(tmp_path, changes, message):
     cfg = eval_config(tmp_path, [tmp_path / "p.pt"], **changes)
     with pytest.raises(ConfigError, match=message):
         script("runs/scripts/evaluation/eval_policy_finetuned.py")(["--config", str(cfg)])
+
+
+def test_rlscee_policy_runs_as_in_its_own_script(tmp_path):
+    """An RL-sCEE checkpoint is accepted, and flow_bed's rollout of it gives the designs and outcomes of
+    baselines/rlboed/train_scee.py (deterministic policy, same random stream)."""
+    from baselines.rlboed import train_scee
+    from flow_bed.pipeline.builders import build_sim
+    from flow_bed.pipeline.policy_loss import rollout
+
+    cfg = yaml.safe_load((ROOT / "baselines/rlboed/configs/atmos_incremental_scee.yaml").read_text())
+    cfg.update(encoder_sizes=[8], encoding_dim=8, emitter_sizes=[8], attn_heads=2, flow_layers=2, flow_hidden=[8])
+    flow_cfg = {"simulator": cfg["simulator"], **cfg["sim_settings"]}
+    sim = build_sim(flow_cfg)
+    sim.prepare(torch.device("cpu"))
+    torch.manual_seed(0)
+    net, qf, posterior = train_scee.build(cfg, sim, torch.device("cpu"))
+    torch.save({"config": cfg, "policy": net.state_dict(), "qf": qf.state_dict(),
+                "posterior": posterior.state_dict()}, tmp_path / "scee.pt")
+    fixed_policy = runpy.run_path(str(ROOT / "runs/scripts/evaluation/eval_policy_finetuned.py"))["fixed_policy"]
+    policy, pcfg = fixed_policy(tmp_path / "scee.pt", flow_cfg, sim, torch.device("cpu"), cfg["T"])
+    assert pcfg["Q"] == cfg["T"]
+    theta = sim.sample_prior(16)
+    torch.manual_seed(1)
+    hist = train_scee.rollout(cfg, sim, net, theta, cfg["T"], deterministic=True)
+    torch.manual_seed(1)
+    with torch.no_grad():
+        _, eps, y = rollout(policy, policy.encoder, sim, theta, cfg["T"], return_data=True)
+    assert torch.allclose(torch.cat([eps, y], -1), hist, atol=1e-6)
+    with pytest.raises(ConfigError, match="not Q"):
+        fixed_policy(tmp_path / "scee.pt", flow_cfg, sim, torch.device("cpu"), cfg["T"] - 1)
+
+
+def test_idad_policy_runs_as_in_its_own_script(tmp_path):
+    """An iDAD checkpoint (net_input: design) is accepted, and flow_bed's rollout of it gives the designs and
+    outcomes of baselines/idad/rollout.py (same random stream)."""
+    from baselines.idad import train as idad_train
+    from baselines.idad.rollout import rollout as idad_rollout
+    from flow_bed.pipeline.builders import build_sim
+    from flow_bed.pipeline.policy_loss import rollout
+
+    cfg = yaml.safe_load((ROOT / "baselines/idad/configs/atmos_incremental_infonce.yaml").read_text())
+    cfg.update(hidden_dim=8, encoding_dim=8, attn_layers=1, attn_heads=2)
+    flow_cfg = {"simulator": cfg["simulator"], **cfg["sim_settings"]}
+    sim = build_sim(flow_cfg)
+    sim.prepare(torch.device("cpu"))
+    torch.manual_seed(0)
+    net, critic = idad_train.build(cfg, sim, torch.device("cpu"))
+    torch.save({"config": cfg, "design": net.state_dict(), "critic": critic.state_dict()}, tmp_path / "idad.pt")
+    fixed_policy = runpy.run_path(str(ROOT / "runs/scripts/evaluation/eval_policy_finetuned.py"))["fixed_policy"]
+    policy, pcfg = fixed_policy(tmp_path / "idad.pt", flow_cfg, sim, torch.device("cpu"), cfg["T"])
+    assert pcfg["Q"] == cfg["T"]
+    theta = sim.sample_prior(16)
+    torch.manual_seed(1)
+    with torch.no_grad():
+        _, eps_ref, y_ref = idad_rollout(sim, net, theta, cfg["T"], net_input="design")
+    torch.manual_seed(1)
+    with torch.no_grad():
+        _, eps, y = rollout(policy, policy.encoder, sim, theta, cfg["T"], return_data=True)
+    assert torch.allclose(eps, eps_ref, atol=1e-6) and torch.allclose(y, y_ref, atol=1e-6)
+    cfg["net_input"] = "u"
+    torch.save({"config": cfg, "design": net.state_dict(), "critic": critic.state_dict()}, tmp_path / "idad_u.pt")
+    with pytest.raises(ConfigError, match="net_input"):
+        fixed_policy(tmp_path / "idad_u.pt", flow_cfg, sim, torch.device("cpu"), cfg["T"])

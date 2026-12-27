@@ -1,0 +1,54 @@
+# RL-sCEE (Blau et al. 2023, arXiv:2305.18435) on atmospheric source inversion (flow_bed.simulators.atmospheric_source),
+# motion: incremental, the whole episode of K = 8 readings. The simulator has no likelihood (the wind is integrated out);
+# RL-sCEE needs only its samples. Networks as the paper's Appendix F.1 (RealNVP with 6 couplings and (128, 128)
+# parameter maps, one self-attention layer of 8 heads, REDQ with N = 2), hyperparameters of its source-location column
+# (discount 0.9, tau 1e-3, policy lr 1e-4, critic lr 3e-4, buffer 1e7), schedule of RL-BOED's source-location command
+# as baselines/rlboed/configs/pk_redq.yaml (20001 epochs of 100 episodes, 64 updates of 4096). Not from the paper:
+# posterior_lr (it gives none) and the action map.
+# Action map: the sensor moves by 0.15 tanh(2 |a|) a / |a| for a in (-1, 1)^2, which fills the disc of moves
+# (max_step = 0.15).
+# The evaluations log the sCEE (a lower bound of the EIG, with the trained posterior) on fixed rollouts.
+#   .venv/bin/python -m baselines.rlboed.train_scee --config baselines/rlboed/configs/atmos_incremental_scee.yaml
+simulator: atmospheric_source
+sim_settings: {motion: incremental}
+out: checkpoints/atmos/rlscee/incremental_scee.pt
+log_csv: checkpoints/atmos/rlscee/logs/incremental_scee.csv
+eval_csv: checkpoints/atmos/rlscee/logs/incremental_scee_eval.csv
+T: 8
+action_dim: 2                # the sensor position or move; the simulator sets the time of the design row
+action_center: 0.0
+action_scale: 0.3
+n_parallel: 100
+n_epochs: 20001
+grad_steps_per_epoch: 64
+minibatch: 4096
+buffer_capacity: 10000000
+min_buffer_size: 100000
+discount: 0.9
+polyak_tau: 0.001
+pi_lr: 1.0e-4
+qf_lr: 3.0e-4
+alpha_lr: 1.0e-4
+init_log_alpha: 0.0
+target_entropy: null
+ens_size: 2
+M: 2
+encoder_sizes: [128, 128]
+encoding_dim: 64
+emitter_sizes: [128, 128]
+attn_heads: 8
+init_std: 0.5773502691896257
+log_std_min: -20.0
+log_std_max: 0.0
+flow_layers: 6
+flow_hidden: [128, 128]
+posterior_lr: 3.0e-4
+posterior_tau: 0.001
+fixed_initial_posterior: true
+eval_every: 1000
+eval_batch: 4096
+eval_L: null                 # no likelihood: no sPCE / sNMC
+ckpt_every: 1000
+resume: null
+seed: 42
+device: cuda

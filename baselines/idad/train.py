@@ -67,7 +67,7 @@ def evaluate(
     with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
         torch.manual_seed(seed)
         theta = sim.sample_prior(batch, device)
-        u, eps, y = rollout(sim, design_net, theta, T)
+        u, eps, y = rollout(sim, design_net, theta, T, net_input=cfg.get("net_input", "u"))
         out: dict[str, float] = {}
         if critic is not None and T == cfg["T"]:
             out["critic_bound"] = mi_bound(cfg, sim, critic, theta, u, eps, y).item()
@@ -154,7 +154,12 @@ def main(argv: list[str] | None = None) -> None:
     def step_loss(warm: bool) -> torch.Tensor:
         theta = sim.sample_prior(args.batch, dev)
         u, eps, y = rollout(
-            sim, design_net, theta, args.T, random_range=args.random_design_range if warm else None
+            sim,
+            design_net,
+            theta,
+            args.T,
+            random_range=args.random_design_range if warm else None,
+            net_input=args.net_input,
         )
         return -mi_bound(cfg, sim, critic, theta, u, eps, y)
 

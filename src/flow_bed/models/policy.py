@@ -44,3 +44,53 @@ class Policy(nn.Module):
     def forward(self, y: Tensor, eps: Tensor) -> Tensor:
         """``y`` (B, n, dy), ``eps`` (B, n, de) with n >= 0 -> next design (B, de)."""
         return self.design(self.encoder(y, eps))
+
+
+class StepCounter(nn.Module):
+    """A history "encoder" that keeps only the number of experiments so far, for policies that ignore the
+    observations. It has the interface ``flow_bed.pipeline.policy_loss.rollout`` uses (``tokens``, ``pool``)."""
+
+    embed_dim = 1
+
+    def tokens(self, y: Tensor, eps: Tensor) -> Tensor:
+        return y.new_zeros(len(y), y.shape[1], 1)
+
+    def pool(self, tokens: Tensor) -> tuple[int, int, torch.device]:
+        return len(tokens), tokens.shape[1], tokens.device
+
+
+class StaticPolicy(nn.Module):
+    """A non-adaptive policy: the raw design of experiment t is the learned row ``designs[t]``, the same for every
+    rollout (the simulator's order_design, if any, still turns it into the design row after the previous one)."""
+
+    def __init__(self, designs: Tensor):
+        super().__init__()
+        self.designs = nn.Parameter(designs.clone())
+        self.encoder = StepCounter()
+
+    def design(self, history: tuple[int, int, torch.device]) -> Tensor:
+        batch, n, _ = history
+        return self.designs[n].expand(batch, -1)
+
+
+class RandomPolicy(nn.Module):
+    """Random designs: for the atmospheric source, the raw design whose order_design is distributed as the simulator's
+    own random histories (``sample_design``: a step uniform in the disc of radius max_step, or a position uniform in
+    the box), so the rollouts match ``sim.sample_design``'s distribution."""
+
+    def __init__(self, sim):
+        super().__init__()
+        if not hasattr(sim, "motion"):
+            raise ValueError(f"RandomPolicy supports the atmospheric source only, not {type(sim).__name__}")
+        self.sim = sim
+        self.encoder = StepCounter()
+
+    def design(self, history: tuple[int, int, torch.device]) -> Tensor:
+        batch, _, dev = history
+        sim, edge = self.sim, 1 - 1e-6  # atanh at the edge of the range would be infinite
+        if sim.motion == "free":
+            v = (2 * torch.rand(batch, 2, device=dev) - 1).clamp(-edge, edge)  # position - center, / half_width
+            return sim.center + sim.half_width * torch.atanh(v)
+        r = torch.rand(batch, 1, device=dev).sqrt().clamp(max=edge)  # step length / max_step
+        angle = 2 * torch.pi * torch.rand(batch, 1, device=dev)
+        return sim.max_step * torch.atanh(r) * torch.cat([angle.cos(), angle.sin()], -1)

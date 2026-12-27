@@ -24,6 +24,10 @@ class IDADConfig(ScriptConfig):
     spce_L: int | None  # contrastive samples of spce; null iff mi_estimator is not spce
     # design network pooling (the critic always uses attention)
     design_arch: Literal["sum", "attention"]
+    # what the networks see of a design: u = the design network's unconstrained output (iDAD), design = the
+    # simulator's design row (needed when that is not a function of u alone, e.g. atmospheric source: position, time)
+    net_input: Literal["u", "design"]
+    first_design: float  # initial value of the learned first u; iDAD: 2
     hidden_dim: int  # iDAD: 512
     encoding_dim: int  # iDAD: 32
     attn_layers: int  # iDAD: 2

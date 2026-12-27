@@ -11,6 +11,11 @@ RL-BOED (Blau, Bonilla, Chades, Dezfouli, ICML 2022, arXiv:2202.00821), ported f
 - `train.py`: REDQ / SAC with a replay buffer, automatic entropy tuning and Polyak target networks. It logs sPCE / sNMC
   of the stochastic and the deterministic policy. The final policy is the result.
 - `evaluate.py`: sPCE / sNMC of a checkpoint (stochastic or deterministic), also for other T.
+- `train_scee.py`: RL-sCEE (Blau et al. 2023, arXiv:2305.18435), the same REDQ agent with the reward of the sequential
+  cross-entropy estimator: r_t = log q'(theta | h_t) - log q'(theta | h_{t-1}) with a posterior flow q trained alongside
+  (`PosteriorFlow` in `networks.py`). It needs only samples of the simulator, so it runs on implicit models
+  (`configs/atmos_{free,incremental}_scee.yaml`: atmospheric source inversion). The paper has no public code; the
+  port follows its Algorithm 1 and Appendices C and F.1.
 - `configs/pk_redq.yaml`: PK with T = 5 and RL-BOED's source-location settings (L = 1e5, 20001 epochs of 100
   episodes, 64 updates of 4096 per epoch, discount 0.9, ensemble 2). RL-BOED itself has no PK experiment.
 

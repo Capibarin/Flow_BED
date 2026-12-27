@@ -13,6 +13,7 @@ from flow_bed.schemas import (
     LocationFindingFlowConfig,
     PolicyConfig,
     PolicyEvalConfig,
+    PolicyJointConfig,
     ToyConfig,
 )
 
@@ -118,6 +119,8 @@ def test_flow_settings_model_follows_the_simulator():
         ("minflux/policy_jbound.yaml", PolicyConfig),
         ("minflux/policy_jadai.yaml", PolicyConfig),
         ("minflux/eval_policy_finetuned.yaml", PolicyEvalConfig),
+        ("atmos/policy_joint_incremental.yaml", PolicyJointConfig),
+        ("atmos/policy_static_incremental.yaml", PolicyJointConfig),
     ],
 )
 def test_repository_configs_match_their_settings(config, schema):
